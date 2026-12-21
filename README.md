@@ -1,0 +1,49 @@
+# Disparitor
+
+Efface un objet, une personne, un logo ou une date incrustée dans une photo, une vidéo entière ou un passage de vidéo.
+Tout est calculé sur l'appareil : aucun fichier n'est envoyé en ligne.
+
+## Utiliser l'application
+
+`Disparitor.html` est un seul fichier autonome (environ 90 Mo, modèles d'IA compris). Un double-clic suffit, même hors ligne.
+Navigateur conseillé : Chrome, Edge ou Safari récent, avec accélération graphique (WebGPU). Sans elle, tout fonctionne mais lentement.
+
+1. Ouvrir une photo ou une vidéo (bouton, glisser-déposer ou coller).
+2. Cliquer sur l'objet, ou l'encadrer. Le pinceau, la gomme, le cadre et le lasso servent à corriger. Penser à l'ombre.
+3. Pour une vidéo : régler le passage avec les poignées rouges, dire si l'objet bouge ou reste fixe à l'écran, puis « Vérifier le suivi ». Si la zone décroche sur une image, la corriger et relancer.
+4. « Effacer », comparer avant et après, télécharger.
+
+Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
+
+## Fabriquer le fichier
+
+```sh
+npm install
+pip install onnx onnxruntime numpy
+npm run modeles      # télécharge et compresse les modèles (une seule fois)
+npm run construire   # dist/Disparitor.html
+npm test
+```
+
+`node outils/construire.mjs --leger` produit `dist/web/`, avec les modèles à part, pour un hébergement.
+
+## Organisation
+
+| Fichier | Rôle |
+| --- | --- |
+| `src/interface.js` | écran, gestes, sélection, montage |
+| `src/travail.js` | Web Worker : modèles, lecture et écriture vidéo, suivi, reconstruction |
+| `src/moteur.js` | calculs purs, testés : masques, mouvement, fond, raccords |
+| `src/exemple.js` | scène dessinée de l'accueil |
+
+Pour une vidéo, le décor caché est repris sur les autres images où il est visible, après recalage du mouvement de caméra. Seul ce qu'aucune image ne montre est inventé par l'IA, une fois, puis réutilisé pour éviter le scintillement.
+
+## Limites
+
+- Le passage traité compte au plus 1 500 images à la fois (50 s à 30 images par seconde).
+- Un objet qui passe derrière un autre ou dans une foule demande souvent une correction du suivi.
+- Un décor très proche de la caméra ou qui change sans arrêt se raccorde moins bien.
+
+## Composants tiers
+
+LaMa (Apache-2.0, export ONNX de Carve), MI-GAN (MIT), SlimSAM (Apache-2.0), ONNX Runtime Web (MIT), Mediabunny (MPL-2.0), DM Sans et Syne (OFL).

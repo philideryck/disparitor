@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Disparitor</title>
+<meta name="claude:search" content="Disparitor, une application qui efface des objets, des personnes, des logos ou des textes incrustés dans une photo, une vidéo ou un passage de vidéo. On clique sur l'objet, l'application le détoure, le suit image par image et reconstruit le décor. Interface claire en bleu et rouge. Autres noms : gomme magique, retouche, inpainting, suppression d'objet.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>/*STYLE*/</style>
+</head>
+<body data-vue="accueil">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-clic" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+  <symbol id="i-pinceau" viewBox="0 0 24 24"><path d="M20 4 10.5 13.5M13 16l-3-3c-3 0-4 2-4 4s-1 3-3 3c2 1.5 9 2 10-4zM20 4c1 1 .5 2-0 2.500L13 16"/></symbol>
+  <symbol id="i-gomme" viewBox="0 0 24 24"><path d="m4 15 9-10 7 6-8 9H8zM9 10l7 6M12 20h8"/></symbol>
+  <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 2.5"/></symbol>
+  <symbol id="i-lasso" viewBox="0 0 24 24"><path d="M7 16c-6-3-4-11 5-11s12 7 5 10c-3 1.3-7 1.5-10 1-2-.3-3 1-2 2s3 0 2-2M5 18c0 2-1 3-2 3"/></symbol>
+  <symbol id="i-main" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></symbol>
+  <symbol id="i-annuler" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-refaire" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h3v16H7zM14 4h3v16h-3z" fill="currentColor"/></symbol>
+  <symbol id="i-avant" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-apres" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-croix" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</defs></svg>
+
+<header class="barre">
+  <button class="marque" id="b-accueil" type="button" aria-label="Disparitor, retour à l'accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="13" cy="16" r="10" fill="#1e3a5f"/><circle cx="20" cy="16" r="9" fill="none" stroke="#c0392b" stroke-width="2.5" stroke-dasharray="4 3.5"/></svg><span>Disparitor</span></button>
+  <span class="fichier" id="nom-fichier"></span>
+  <div class="actions-barre">
+    <button class="ico" id="b-annuler" type="button" title="Annuler (Ctrl+Z)" aria-label="Annuler"><svg><use href="#i-annuler"/></svg></button>
+    <button class="ico" id="b-refaire" type="button" title="Refaire (Ctrl+Maj+Z)" aria-label="Refaire"><svg><use href="#i-refaire"/></svg></button>
+    <button class="btn clair" id="b-ouvrir" type="button">Ouvrir un fichier</button>
+  </div>
+</header>
+<input type="file" id="fichier" accept="image/*,video/*,.mkv,.mov,.mp4,.webm,.m4v,.ts" hidden aria-label="Choisir une photo ou une vidéo">
+
+<main id="accueil">
+  <section class="intro">
+    <h1>Faites disparaître ce qui gêne</h1>
+    <p>Un passant, un poteau, un logo, une date incrustée : cliquez dessus et le décor se referme derrière, sur une photo, une vidéo entière ou juste un passage.</p>
+    <button class="depot" id="depot" type="button"><strong>Choisir une photo ou une vidéo</strong><span>ou glisser le fichier ici, ou coller une image</span></button>
+    <p class="discret">Tout se passe sur votre appareil : vos fichiers ne sont envoyés nulle part. <button class="lien" id="b-exemple" type="button">Essayer avec un exemple</button></p>
+  </section>
+  <section class="demo" id="demo" aria-label="Démonstration avant et après">
+    <div class="demo-vue" id="demo-apres"></div><div class="demo-vue" id="demo-avant"></div>
+    <input type="range" id="demo-curseur" min="0" max="100" value="56" aria-label="Comparer avant et après">
+    <i class="demo-trait" id="demo-trait"></i><span class="etq g">Avant</span><span class="etq d">Après</span>
+  </section>
+</main>
+
+<main id="atelier">
+  <nav class="outils" id="outils" aria-label="Outils de sélection">
+    <button type="button" data-outil="clic" title="Clic magique (S)"><svg><use href="#i-clic"/></svg><span>Clic</span></button>
+    <button type="button" data-outil="pinceau" title="Pinceau (B)"><svg><use href="#i-pinceau"/></svg><span>Pinceau</span></button>
+    <button type="button" data-outil="gomme" title="Gomme (E)"><svg><use href="#i-gomme"/></svg><span>Gomme</span></button>
+    <button type="button" data-outil="rect" title="Rectangle (R)"><svg><use href="#i-rect"/></svg><span>Cadre</span></button>
+    <button type="button" data-outil="lasso" title="Lasso (L)"><svg><use href="#i-lasso"/></svg><span>Lasso</span></button>
+    <button type="button" data-outil="main" title="Déplacer la vue (H ou barre d'espace)"><svg><use href="#i-main"/></svg><span>Déplacer</span></button>
+  </nav>
+
+  <section class="scene" id="scene">
+    <canvas id="toile" role="img" aria-label="Image à retoucher"></canvas>
+    <div class="aide" id="aide" role="status"></div>
+    <div class="tailles" id="tailles" hidden role="group" aria-label="Étendue de la sélection"><span>Sélection</span><button type="button" data-t="0">Détail</button><button type="button" data-t="1">Partie</button><button type="button" data-t="2">Objet entier</button></div>
+    <div class="zoom"><button class="ico" id="z-moins" type="button" aria-label="Zoom arrière">−</button><button id="z-ajuster" type="button" title="Ajuster à la fenêtre (0)">100 %</button><button class="ico" id="z-plus" type="button" aria-label="Zoom avant">+</button></div>
+    <div class="travail" id="travail" hidden role="status"><canvas id="apercu" hidden></canvas><b id="t-titre"></b><progress id="t-barre" max="1" aria-label="Avancement"></progress><span id="t-detail"></span><button class="btn clair" id="t-stop" type="button">Arrêter</button></div>
+  </section>
+
+  <aside class="panneau">
+    <section data-si="objets" id="bloc-objets">
+      <h2>Objets à effacer</h2>
+      <ul id="objets"></ul>
+      <button class="lien" id="b-objet" type="button">+ Ajouter un autre objet</button>
+      <div class="segments" id="mouvement" role="radiogroup" aria-label="Comportement de l'objet"><button type="button" role="radio" data-v="suivi">Il bouge<small>personne, voiture, décor filmé</small></button><button type="button" role="radio" data-v="fixe">Il reste fixe à l'écran<small>logo, date, sous-titre</small></button></div>
+      <button class="btn clair large" id="b-suivre" type="button">Vérifier le suivi</button>
+    </section>
+    <section data-si="edition">
+      <h2>Réglages</h2>
+      <label class="regl" data-si="taille"><span>Taille du pinceau <output id="o-taille"></output></span><input type="range" id="taille" min="4" max="200"></label>
+      <label class="regl"><span>Marge autour de l'objet <output id="o-marge"></output></span><input type="range" id="marge" min="0" max="30"></label>
+      <div class="regl"><span>Qualité</span><div class="segments" id="qualite" role="radiogroup" aria-label="Qualité"><button type="button" role="radio" data-v="soigne">Soignée</button><button type="button" role="radio" data-v="rapide">Rapide</button></div></div>
+      <label class="regl" data-si="video"><span>Derrière l'objet, le décor</span><select id="methode"><option value="temporel">est stable (recommandé)</option><option value="image">change sans arrêt (plus lent)</option></select></label>
+      <button class="lien" id="b-vider" type="button">Vider la sélection</button>
+    </section>
+    <section data-si="video-edition">
+      <h2>Fichier final</h2>
+      <div class="segments" id="sortie" role="radiogroup" aria-label="Durée du fichier final"><button type="button" role="radio" data-v="entiere">Vidéo entière</button><button type="button" role="radio" data-v="extrait">Passage seul</button></div>
+      <label class="case" id="l-son"><input type="checkbox" id="son" checked> Garder le son</label>
+    </section>
+    <section data-si="resultat">
+      <h2>Résultat</h2>
+      <p id="r-texte"></p>
+      <button class="lien" id="b-retour" type="button">Revenir à la sélection</button>
+    </section>
+    <div class="pied">
+      <label class="case" id="l-comparer"><input type="checkbox" id="comparer"> Comparer avant et après</label>
+      <button class="btn rouge large" id="b-effacer" type="button">Effacer</button>
+      <div class="duo" id="telecharger"><button class="btn bleu large" id="b-telecharger" type="button">Télécharger</button><select id="format" aria-label="Format de l'image"><option value="png">PNG</option><option value="jpg">JPEG</option></select></div>
+    </div>
+  </aside>
+
+  <section class="temps" id="temps" aria-label="Montage">
+    <div class="lecture">
+      <button class="ico plein" id="b-lire" type="button" aria-label="Lire"><svg><use id="u-lire" href="#i-play"/></svg></button>
+      <button class="ico" id="b-prec" type="button" aria-label="Image précédente" title="Image précédente (←)"><svg><use href="#i-avant"/></svg></button>
+      <button class="ico" id="b-suiv" type="button" aria-label="Image suivante" title="Image suivante (→)"><svg><use href="#i-apres"/></svg></button>
+      <output id="o-temps"></output>
+      <span class="passage" id="passage"><span id="o-passage"></span><button type="button" class="btn clair petit" id="b-debut" title="Début du passage ici (I)">Début ici</button><button type="button" class="btn clair petit" id="b-fin" title="Fin du passage ici (O)">Fin ici</button></span>
+    </div>
+    <div class="piste" id="piste"><div class="vignettes" id="vignettes"></div><div class="voile" id="voile-g"></div><div class="voile" id="voile-d"></div><div class="cadre" id="cadre"></div>
+      <button type="button" class="poignee" id="p-debut" role="slider" aria-label="Début du passage"></button><button type="button" class="poignee" id="p-fin" role="slider" aria-label="Fin du passage"></button>
+      <div class="reperes" id="reperes"></div><div class="tete" id="tete"></div></div>
+  </section>
+</main>
+
+<div class="annonce" id="annonce" role="alert" hidden><span></span><button type="button" class="ico" aria-label="Fermer"><svg><use href="#i-croix"/></svg></button></div>
+<div class="survol" id="survol" hidden>Déposez le fichier pour l'ouvrir</div>
+
+<script>/*INTERFACE*/</script>
+<!--RESSOURCES-->
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "disparitor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Efface des objets dans une photo, une vidéo ou un passage de vidéo, sans envoyer les fichiers en ligne.",
+  "scripts": {
+    "modeles": "python3 outils/preparer_modeles.py",
+    "construire": "node outils/construire.mjs",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@fontsource/dm-sans": "^5.0.0",
+    "@fontsource/syne": "^5.0.0",
+    "esbuild": "^0.25.0",
+    "mediabunny": "1.66.8",
+    "onnxruntime-web": "1.31.1"
+  }
+}

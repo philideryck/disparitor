@@ -1,0 +1,13 @@
+// Petite scène dessinée : sert de démonstration à l'accueil et d'exemple à ouvrir. Le cône est l'intrus.
+export function scene(intrus) {
+  const vagues = Array.from({ length: 26 }, (_, i) => `<path d="M${(i * 173) % 1180} ${452 + (i * 37) % 150}h${40 + (i * 29) % 70}" stroke="#ffffff" stroke-opacity=".5" stroke-width="4" stroke-linecap="round"/>`).join('');
+  const sable = Array.from({ length: 240 }, (_, i) => `<circle cx="${(i * 397) % 1200}" cy="${690 + (i * 211) % 300}" r="${1.5 + (i % 4)}" fill="${i % 3 ? '#d9b577' : '#fbe7bd'}"/>`).join('');
+  const parasol = Array.from({ length: 6 }, (_, i) => `<path d="M250 470 Q${100 + i * 50} 470 ${70 + i * 60} 640 Q${100 + i * 60} 618 ${130 + i * 60} 640 Q${150 + i * 50} 470 250 470Z" fill="${i % 2 ? '#fff6e6' : '#e4572e'}"/>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1000" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="ci" x2="0" y2="1"><stop stop-color="#7cc4f0"/><stop offset="1" stop-color="#e3f4fb"/></linearGradient><linearGradient id="me" x2="0" y2="1"><stop stop-color="#1b7fa8"/><stop offset="1" stop-color="#63c6cf"/></linearGradient><linearGradient id="sa" x2="0" y2="1"><stop stop-color="#f6dba6"/><stop offset="1" stop-color="#e9c384"/></linearGradient></defs>
+<path fill="url(#ci)" d="M0 0h1200v440H0z"/><circle cx="930" cy="150" r="66" fill="#fff3c4"/><g fill="#fff"><path d="M180 200q10-46 62-40 30-52 86-24 50-18 64 28 44 4 42 36z"/><path d="M620 270q8-34 46-30 24-36 66-16 42-6 48 46z" opacity=".85"/></g>
+<path d="M760 440q90-120 170-90 50-70 130-30 80 0 140 120z" fill="#3f7f78"/><path d="M880 440q80-70 150-46 70-40 170 46z" fill="#2f645f"/>
+<path fill="url(#me)" d="M0 438h1200v240H0z"/>${vagues}<path d="M560 420h120l-22 34h-76z" fill="#1e3a5f"/><path d="M612 300v116h-54zM622 322l56 94h-56z" fill="#fff"/>
+<path fill="#fff" fill-opacity=".8" d="M0 640q150 34 300 14t300 6 300-12 300 10v40H0z"/><path fill="url(#sa)" d="M0 660q150 34 300 14t300 6 300-12 300 10v322H0z"/>${sable}
+<path d="M252 470 214 880" stroke="#8a5a3b" stroke-width="12" stroke-linecap="round"/>${parasol}<path d="M240 860h230l40 60H190z" fill="#dbeafe"/><path d="M290 860h40l-10 60h-48zM390 860h40l14 60h-48z" fill="#2f5d94"/>
+${intrus ? `<g transform="translate(-130 14)"><ellipse cx="800" cy="896" rx="162" ry="12" fill="#a97f45" opacity=".3"/><path d="M660 860h280q14 0 14 14v14q0 12-14 12H660q-14 0-14-12v-14q0-14 14-14z" fill="#f4661b"/><path d="M764 500q36-22 72 0l72 360H692z" fill="#f4661b"/><path d="M744 600h112l18 90H726zM713 760h174l12 60H701z" fill="#fff"/><path d="M836 500l72 360h-40L812 494z" fill="#000" opacity=".12"/></g>` : ''}</svg>`;
+}
