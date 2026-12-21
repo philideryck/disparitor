@@ -51,19 +51,21 @@ export function cadre(m, w, h) {
 
 // Étiquette les composantes connexes (4-voisinage) des pixels valant `valeur`.
 export function composantes(m, w, h, valeur = 1) {
-  const e = new Int32Array(w * h), liste = [], pile = [];
-  for (let s = 0; s < m.length; s++) {
-    if (e[s] || (m[s] ? 1 : 0) !== valeur) continue;
-    const id = liste.length + 1; let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0;
-    e[s] = id; pile.push(s);
-    while (pile.length) {
-      const i = pile.pop(), x = i % w, y = (i / w) | 0; n++;
+  const n0 = w * h, e = new Int32Array(n0), pile = new Int32Array(n0), liste = [];
+  for (let i = 0; i < n0; i++) if ((m[i] ? 1 : 0) !== valeur) e[i] = -1; // -1 : hors sujet, 0 : pas encore visité
+  for (let s = 0; s < n0; s++) {
+    if (e[s]) continue;
+    const id = liste.length + 1; let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0, p = 0;
+    e[s] = id; pile[p++] = s;
+    while (p) {
+      const i = pile[--p], y = (i / w) | 0, x = i - y * w; n++;
       if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-      const v = (j) => { if (!e[j] && (m[j] ? 1 : 0) === valeur) { e[j] = id; pile.push(j); } };
-      if (x) v(i - 1); if (x < w - 1) v(i + 1); if (y) v(i - w); if (y < h - 1) v(i + w);
+      if (x && !e[i - 1]) { e[i - 1] = id; pile[p++] = i - 1; } if (x < w - 1 && !e[i + 1]) { e[i + 1] = id; pile[p++] = i + 1; }
+      if (y && !e[i - w]) { e[i - w] = id; pile[p++] = i - w; } if (y < h - 1 && !e[i + w]) { e[i + w] = id; pile[p++] = i + w; }
     }
     liste.push({ id, n, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 });
   }
+  for (let i = 0; i < n0; i++) if (e[i] < 0) e[i] = 0;
   return { e, liste };
 }
 
@@ -125,29 +127,28 @@ export function extraireRVB(src, sw, x0, y0, w, h) {
 
 // Redimensionne du flottant à c canaux : moyenne de surface en réduction, bilinéaire en agrandissement.
 export function redim(src, w, h, W, H, c = 3) {
-  const axe = (n, N) => {
-    const t = [], s = n / N;
+  const axe = (n, N) => { // pour chaque case : première source, nombre de sources, poids
+    const s = n / N, L = Math.ceil(Math.max(1, s)) + 1, d = new Int32Array(N), l = new Int32Array(N), p = new Float32Array(N * L);
     for (let i = 0; i < N; i++) {
-      const p = [];
       if (s > 1) {
-        const a = i * s, b = Math.min(n, a + s);
-        for (let k = Math.floor(a); k < Math.ceil(b - 1e-6); k++) p.push([k, (Math.min(b, k + 1) - Math.max(a, k)) / (b - a)]);
+        const a = i * s, b = Math.min(n, a + s); d[i] = Math.floor(a);
+        for (let k = d[i]; k < Math.ceil(b - 1e-6); k++) p[i * L + l[i]++] = (Math.min(b, k + 1) - Math.max(a, k)) / (b - a);
       } else {
-        const f = borne((i + 0.5) * s - 0.5, 0, n - 1), k = f | 0;
-        p.push([k, 1 - (f - k)]); if (f > k) p.push([Math.min(k + 1, n - 1), f - k]);
+        const f = borne((i + 0.5) * s - 0.5, 0, n - 1), k = f | 0; d[i] = k; l[i] = 1; p[i * L] = 1 - (f - k); if (f > k) { l[i] = 2; p[i * L + 1] = f - k; }
       }
-      t.push(p);
     }
-    return t;
+    return { d, l, p, L };
   };
-  const ax = axe(w, W), ay = axe(h, H), t = new Float32Array(W * h * c), o = new Float32Array(W * H * c);
-  for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) for (const [k, p] of ax[x]) {
-    const a = (y * w + k) * c, b = (y * W + x) * c;
-    for (let q = 0; q < c; q++) t[b + q] += src[a + q] * p;
-  }
-  for (let y = 0; y < H; y++) for (const [k, p] of ay[y]) {
-    const a = k * W * c, b = y * W * c;
-    for (let i = 0; i < W * c; i++) o[b + i] += t[a + i] * p;
+  const X = axe(w, W), Y = axe(h, H), lc = W * c, o = new Float32Array(lc * H), lignes = new Map();
+  const ligne = (y) => { // réduction horizontale, calculée une seule fois par ligne source
+    let t = lignes.get(y); if (t) return t; t = new Float32Array(lc); const b0 = y * w * c;
+    if (c === 3) for (let x = 0; x < W; x++) { let r = 0, g = 0, b = 0, a = b0 + X.d[x] * 3; for (let k = 0, q = x * X.L; k < X.l[x]; k++, q++, a += 3) { const p = X.p[q]; r += src[a] * p; g += src[a + 1] * p; b += src[a + 2] * p; } t[x * 3] = r; t[x * 3 + 1] = g; t[x * 3 + 2] = b; }
+    else for (let x = 0; x < W; x++) for (let k = 0, q = x * X.L; k < X.l[x]; k++, q++) { const a = b0 + (X.d[x] + k) * c, p = X.p[q]; for (let i = 0; i < c; i++) t[x * c + i] += src[a + i] * p; }
+    lignes.set(y, t); return t;
+  };
+  for (let y = 0; y < H; y++) {
+    for (const k of lignes.keys()) if (k < Y.d[y]) lignes.delete(k);
+    const b = y * lc; for (let k = 0; k < Y.l[y]; k++) { const t = ligne(Math.min(h - 1, Y.d[y] + k)), p = Y.p[y * Y.L + k]; for (let i = 0; i < lc; i++) o[b + i] += t[i] * p; }
   }
   return o;
 }
@@ -187,37 +188,35 @@ export function tirerPousser(v, p, w, h, c = 3) {
 export function rendreDetails(img, flou, trou, w, h) {
   const g = new Float32Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = flou[i * 3] * 0.3 + flou[i * 3 + 1] * 0.59 + flou[i * 3 + 2] * 0.11;
-  const loin = distanceAuMasque(trou, w, h), M = 3, src = [], cible = [];
+  const loin = distanceAuMasque(trou, w, h), M = 4, src = [], cible = [];
   for (let y = M; y < h - M; y++) for (let x = M; x < w - M; x++) {
     const i = y * w + x; if (trou[i]) cible.push(i); else if (loin[i] > 4) src.push(i);
   }
   if (src.length < 200 || !cible.length) return;
   let graine = 12345; const alea = () => (graine = (graine * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  const off = []; for (const dy of [-3, 0, 3]) for (const dx of [-3, 0, 3]) off.push(dy * w + dx);
-  const nnf = new Int32Array(w * h).fill(-1), cout = new Float32Array(w * h).fill(1e9);
-  const c = (i, j, max) => {
-    let s = 0;
-    for (let k = 0; k < 3; k++) { const d = flou[i * 3 + k] - flou[j * 3 + k]; s += d * d; }
-    for (let k = 0; k < off.length && s < max; k++) { const d = g[i + off[k]] - g[j + off[k]]; s += d * d; }
-    return s;
+  const d = 3 * w, o0 = -d - 3, o1 = -d, o2 = -d + 3, o6 = d - 3, o7 = d, o8 = d + 3, N = w * h;
+  const nnf = new Int32Array(N).fill(-1), cout = new Float32Array(N).fill(1e9), permis = new Uint8Array(N); for (const i of src) permis[i] = 1;
+  const essai = (i, j) => {
+    const max = cout[i], a = i * 3, b = j * 3; let v = flou[a] - flou[b], s = v * v; v = flou[a + 1] - flou[b + 1]; s += v * v; v = flou[a + 2] - flou[b + 2]; s += v * v; if (s >= max) return;
+    v = g[i + o0] - g[j + o0]; s += v * v; v = g[i + o1] - g[j + o1]; s += v * v; v = g[i + o2] - g[j + o2]; s += v * v; if (s >= max) return;
+    v = g[i - 3] - g[j - 3]; s += v * v; v = g[i] - g[j]; s += v * v; v = g[i + 3] - g[j + 3]; s += v * v; if (s >= max) return;
+    v = g[i + o6] - g[j + o6]; s += v * v; v = g[i + o7] - g[j + o7]; s += v * v; v = g[i + o8] - g[j + o8]; s += v * v;
+    if (s < max) { cout[i] = s; nnf[i] = j; }
   };
-  const ok = (j) => { const x = j % w, y = (j / w) | 0; return j >= 0 && j < g.length && x >= M && y >= M && x < w - M && y < h - M && !trou[j] && loin[j] > 4; };
-  const essai = (i, j) => { const s = c(i, j, cout[i]); if (s < cout[i]) { cout[i] = s; nnf[i] = j; } };
   for (const i of cible) essai(i, src[(alea() * src.length) | 0]);
-  for (let t = 0; t < 4; t++) {
+  for (let t = 0; t < 3; t++) {
     const s = t % 2 ? -1 : 1;
     for (let q = 0; q < cible.length; q++) {
       const i = cible[s > 0 ? q : cible.length - 1 - q];
-      for (const v of [-s, -s * w]) if (nnf[i + v] >= 0 && ok(nnf[i + v] - v)) essai(i, nnf[i + v] - v);
-      for (let r = Math.max(w, h) / 2; r > 2; r /= 3) {
-        const x = (nnf[i] % w) + ((alea() * 2 - 1) * r) | 0, y = ((nnf[i] / w) | 0) + ((alea() * 2 - 1) * r) | 0;
-        if (x >= 0 && x < w && ok(y * w + x)) essai(i, y * w + x);
+      let j = nnf[i - s]; if (j >= 0 && permis[j + s]) essai(i, j + s);
+      j = nnf[i - s * w]; if (j >= 0 && j + s * w >= 0 && j + s * w < N && permis[j + s * w]) essai(i, j + s * w);
+      for (let r = Math.max(w, h) / 2; r > 2; r /= 4) {
+        const c = nnf[i], cy = (c / w) | 0, x = (c - cy * w + (alea() * 2 - 1) * r) | 0, y = (cy + (alea() * 2 - 1) * r) | 0;
+        if (x >= 0 && x < w && y >= 0 && y < h && permis[y * w + x]) essai(i, y * w + x);
       }
     }
   }
-  const out = new Map();
-  for (const i of cible) if (nnf[i] >= 0) out.set(i, nnf[i]);
-  for (const [i, j] of out) for (let k = 0; k < 3; k++) img[i * 3 + k] = flou[i * 3 + k] + img[j * 3 + k] - flou[j * 3 + k];
+  for (const i of cible) { const j = nnf[i]; if (j >= 0) for (let k = 0; k < 3; k++) img[i * 3 + k] = flou[i * 3 + k] + img[j * 3 + k] - flou[j * 3 + k]; }
 }
 
 /* ---------- Mouvement ---------- */
@@ -383,10 +382,11 @@ export function lireChamp(c, w, h, x, y) {
  * Reconstruit le fond d'une zone à partir d'autres images de la même vidéo.
  * zone    : { x, y, w, h, px (RGBA de l'image courante), dist (distance au trou, 0 = à effacer) }
  * sources : [{ px (RGBA pleine image), W, H, T (homographie zone pleine image -> source), valide(x, y), synth }]
+ *           T0 (facultatif) : estimation grossière de T, pour écarter sans la recaler une source qui ne montrerait rien d'utile ;
  *           les sources réelles d'abord ; `synth` (Uint8Array) limite la source aux pixels inventés par l'IA.
  * Renvoie { fond (RGB flottant), manque (Uint8Array), reste }.
  */
-export function fondDepuisSources(zone, sources, anneau = 7, K = 7) {
+export function fondDepuisSources(zone, sources, anneau = 7, K = 5) {
   const { w, h, px, dist } = zone, n = w * h;
   const slot = new Int32Array(n).fill(-1), pts = [];
   for (let i = 0; i < n; i++) if (dist[i] <= anneau) { slot[i] = pts.length; pts.push(i); }
@@ -394,20 +394,19 @@ export function fondDepuisSources(zone, sources, anneau = 7, K = 7) {
   let trous = 0; for (const i of pts) if (dist[i] <= 0) trous++;
   let meilleurErr = 1e9;
   const lireSource = (s, filtre) => {
-    const T = s.T, W = s.W, H = s.H, p = s.px; let e = 0, ne = 0; const o = [0, 0, 0];
-    const id = !T;
+    const { T, W, H, px: p } = s; let e = 0, ne = 0; const o = [0, 0, 0], [t0, t1, t2, t3, t4, t5, t6, t7, t8] = T || IDENTITE;
     for (let k = 0; k < N; k++) {
-      ok[k] = 0; if (filtre && !filtre(k)) continue;
-      const i = pts[k], x = zone.x + (i % w), y = zone.y + ((i / w) | 0);
-      let u = x, v = y; if (!id) { const z = T[6] * x + T[7] * y + T[8]; u = (T[0] * x + T[1] * y + T[2]) / z; v = (T[3] * x + T[4] * y + T[5]) / z; }
+      ok[k] = 0; const i = pts[k], di = dist[i]; if (filtre ? !filtre(k) : di <= 0 && nb[k] >= K) continue;
+      const y0 = (i / w) | 0, x = zone.x + i - y0 * w, y = zone.y + y0; let u = x, v = y;
+      if (T) { const z = t6 * x + t7 * y + t8; u = (t0 * x + t1 * y + t2) / z; v = (t3 * x + t4 * y + t5) / z; }
       if (!(u >= 0 && v >= 0 && u <= W - 1 && v <= H - 1) || !s.valide(u, v)) continue;
-      const x0 = u | 0, y0 = v | 0, a = u - x0, b = v - y0, j = (y0 * W + x0) * 4;
-      if (a < 1e-3 && b < 1e-3) { tmp[k * 3] = p[j]; tmp[k * 3 + 1] = p[j + 1]; tmp[k * 3 + 2] = p[j + 2]; } else {
-        const dx = x0 < W - 1 ? 4 : 0, dy = y0 < H - 1 ? W * 4 : 0;
-        for (let c = 0; c < 3; c++) tmp[k * 3 + c] = (p[j + c] * (1 - a) + p[j + dx + c] * a) * (1 - b) + (p[j + dy + c] * (1 - a) + p[j + dx + dy + c] * a) * b;
+      const xs = u | 0, ys = v | 0, a = u - xs, b = v - ys, j = (ys * W + xs) * 4, q = k * 3; let r, g, l;
+      if (a < 1e-3 && b < 1e-3) { r = p[j]; g = p[j + 1]; l = p[j + 2]; } else {
+        const j1 = xs < W - 1 ? j + 4 : j, dy = ys < H - 1 ? W * 4 : 0, j2 = j + dy, j3 = j1 + dy, c0 = (1 - a) * (1 - b), c1 = a * (1 - b), c2 = (1 - a) * b, c3 = a * b;
+        r = p[j] * c0 + p[j1] * c1 + p[j2] * c2 + p[j3] * c3; g = p[j + 1] * c0 + p[j1 + 1] * c1 + p[j2 + 1] * c2 + p[j3 + 1] * c3; l = p[j + 2] * c0 + p[j1 + 2] * c1 + p[j2 + 2] * c2 + p[j3 + 2] * c3;
       }
-      ok[k] = 1;
-      if (dist[i] > 1) { ne++; for (let c = 0; c < 3; c++) o[c] += px[i * 4 + c] - tmp[k * 3 + c]; }
+      tmp[q] = r; tmp[q + 1] = g; tmp[q + 2] = l; ok[k] = 1;
+      if (di > 1) { ne++; o[0] += px[i * 4] - r; o[1] += px[i * 4 + 1] - g; o[2] += px[i * 4 + 2] - l; }
     }
     if (ne > 20) {
       for (let c = 0; c < 3; c++) o[c] = borne(o[c] / ne, -30, 30);
@@ -416,8 +415,23 @@ export function fondDepuisSources(zone, sources, anneau = 7, K = 7) {
     } else { o.fill(0); e = -1; }
     return { o, e };
   };
+  // Part des points du trou (échantillonnés) que cette source montre, d'après sa position approximative.
+  const apport = (s, manque) => {
+    const T = s.T0 === undefined ? s.T : s.T0; let vus = 0, tous = 0;
+    for (let k = 0; k < N; k += 7) {
+      const i = pts[k]; if (dist[i] > 0 || !manque(k)) continue; tous++; let u = zone.x + (i % w), v = zone.y + ((i / w) | 0);
+      if (T) { const x = u, y = v, z = T[6] * x + T[7] * y + T[8]; u = (T[0] * x + T[1] * y + T[2]) / z; v = (T[3] * x + T[4] * y + T[5]) / z; }
+      if (u >= 0 && v >= 0 && u <= s.W - 1 && v <= s.H - 1 && s.valide(u, v)) vus++;
+    }
+    return tous < 20 ? 1 : vus < 3 ? 0 : vus / tous;
+  };
+  // Les images qui montrent le plus du trou passent d'abord (à égalité, les plus proches) : cinq bons témoins suffisent en général.
+  const parts = new Map(sources.map((s) => [s, s.synth ? 0 : Math.round(apport(s, () => true) * 5)]));
+  sources = sources.filter((s) => !s.synth).sort((a, b) => parts.get(b) - parts.get(a)).concat(sources.filter((s) => s.synth));
+  let lues = 0;
   for (const s of sources) if (!s.synth) {
-    let plein = true; for (let k = 0; k < N && plein; k++) if (nb[k] < K && dist[pts[k]] <= 0) plein = false; if (plein) break;
+    const assez = lues < 8 ? K : 2; // ensuite, on ne cherche plus que les endroits presque sans témoin
+    let plein = true; for (let k = 0; k < N && plein; k++) if (nb[k] < assez && dist[pts[k]] <= 0) plein = false; if (plein) break; if (!apport(s, (k) => nb[k] < assez)) continue; lues++;
     const { o, e } = lireSource(s);
     if (e >= 0) { if (e > 14 && e > meilleurErr * 2.2) continue; meilleurErr = Math.min(meilleurErr, e); }
     for (let k = 0; k < N; k++) if (ok[k] && nb[k] < K) { const q = (k * K + nb[k]++) * 3; for (let c = 0; c < 3; c++) val[q + c] = tmp[k * 3 + c] + o[c]; }
@@ -431,7 +445,7 @@ export function fondDepuisSources(zone, sources, anneau = 7, K = 7) {
     for (let c = 0; c < 3; c++) fond[pts[k] * 3 + c] = (val[ordre[a][1] + c] + val[ordre[b][1] + c]) / 2;
   }
   for (const s of sources) if (s.synth) {
-    let vide = true; for (let k = 0; k < N && vide; k++) if (!su[k] && dist[pts[k]] <= 0) vide = false; if (vide) break;
+    let vide = true; for (let k = 0; k < N && vide; k++) if (!su[k] && dist[pts[k]] <= 0) vide = false; if (vide) break; if (!apport(s, (k) => !su[k])) continue;
     const { o } = lireSource(s, (k) => !su[k]);
     for (let k = 0; k < N; k++) if (ok[k] && !su[k]) { su[k] = 1; for (let c = 0; c < 3; c++) fond[pts[k] * 3 + c] = tmp[k * 3 + c] + o[c]; }
   }

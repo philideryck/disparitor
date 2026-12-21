@@ -45,9 +45,10 @@ async function fournir(nom) {
   } catch (e) { console.error(e); W.postMessage({ ressource: nom }); }
 }
 function demarrer() {
-  W = new Worker(URL.createObjectURL(new Blob([$('r-travail').textContent], { type: 'text/javascript' })));
+  const code = URL.createObjectURL(new Blob([$('r-travail').textContent], { type: 'text/javascript' })); W = new Worker(code);
   W.onmessage = ({ data }) => {
     if (data.evt === 'besoin') fournir(data.nom);
+    else if (data.evt === 'aide') { const perdue = () => W.postMessage({ aidePerdue: true }); try { const A = new Worker(code, { name: 'aide' }); A.onerror = perdue; A.postMessage({ port: data.port }, [data.port]); } catch { perdue(); } }
     else if (data.evt === 'progres') surProgres?.(data);
     else if (data.id) { const a = appels.get(data.id); appels.delete(data.id); data.erreur ? a.ko(new Error(data.erreur)) : a.ok(data.r); }
   };
@@ -62,7 +63,7 @@ async function occuper(titre, f) {
   const b = $('t-barre'); $('t-titre').textContent = titre; $('t-detail').textContent = ''; b.removeAttribute('value'); $('apercu').hidden = true; $('t-stop').disabled = false; $('travail').hidden = false; actualiser();
   surProgres = (d) => {
     $('t-titre').textContent = ETAPES[d.etape] || titre; if (d.part > 0) b.value = d.part; else b.removeAttribute('value');
-    $('t-detail').textContent = d.restant > 1 && d.part > 0.02 ? `encore ${duree(d.restant)} environ` : d.part > 0 ? `${Math.round(d.part * 100)} %` : d.etape === 'effacement' && S.gpu === false && prefs.qualite === 'soigne' ? 'Sans accélération graphique, comptez 20 à 60 s' : '';
+    $('t-detail').textContent = d.restant > 1 && d.part > 0.02 ? `encore ${duree(d.restant)} environ` : d.part > 0 ? `${Math.round(d.part * 100)} %` : d.etape === 'effacement' && S.gpu === false && prefs.qualite === 'soigne' ? 'Sans accélération graphique, comptez une dizaine de secondes' : '';
     if (d.apercu) { const c = $('apercu'); c.width = d.apercu.width; c.height = d.apercu.height; c.getContext('2d').drawImage(d.apercu, 0, 0); c.hidden = false; }
   };
   try { return await f(); } catch (e) { annoncer(expliquer(e)); } finally { S.occupe = false; surProgres = null; $('travail').hidden = true; actualiser(); }
@@ -196,11 +197,21 @@ T.addEventListener('pointerup', lever); T.addEventListener('pointercancel', leve
 
 /* ---------- Sélection au clic ---------- */
 let candidats = null, enCours = false;
+async function sourceIci() {
+  const e = Math.min(1, 1024 / Math.max(S.W, S.H)), i = S.i, bitmap = await createImageBitmap(S.type === 'image' ? S.base : S.bmp, { resizeWidth: Math.round(S.W * e), resizeHeight: Math.round(S.H * e), resizeQuality: 'high' });
+  return S.type === 'image' ? { type: 'image', cle: 'p' + S.version + S.nom, w: S.W, h: S.H, bitmap } : { type: 'video', i, bitmap };
+}
+// L'image affichée est analysée d'avance : au premier clic, le contour arrive presque tout de suite.
+let attenteIA = 0;
+function anticiper(delai = 700, loin = true) {
+  clearTimeout(attenteIA); if (!S.type || !pretIA) return;
+  attenteIA = setTimeout(async () => { if (S.occupe || S.resultat || lecture.actif || enCours || prefs.outil !== 'clic' || (S.type === 'video' && !S.bmp)) return; try { const source = await sourceIci(); await demander('preparer', { source: { ...source, loin } }, [source.bitmap]); } catch { /* le clic refera l'analyse */ } }, delai);
+}
+let pretIA = false;
 async function segmenter(points, choisir) {
   if (enCours) return; enCours = true; aide('Je cherche les contours…'); const o = objet(), i = S.i, avant = masqueBrut(), depart = masqueDe(o, i);
   try {
-    const bitmap = await createImageBitmap(S.type === 'image' ? S.base : S.bmp, { resizeWidth: Math.round(S.W * Math.min(1, 1024 / Math.max(S.W, S.H))), resizeHeight: Math.round(S.H * Math.min(1, 1024 / Math.max(S.W, S.H))), resizeQuality: 'high' });
-    const l = await demander('selectionner', { source: S.type === 'image' ? { type: 'image', cle: 'p' + S.version + S.nom, w: S.W, h: S.H, bitmap } : { type: 'video', i, bitmap }, points, W: S.mw, H: S.mh }, [bitmap]);
+    const source = await sourceIci(), l = await demander('selectionner', { source, points, W: S.mw, H: S.mh }, [source.bitmap]);
     if (S.i !== i || objet() !== o) return;
     candidats = { l, depart, avant }; const t = choisir(l); retenirCandidat(t, true); $('tailles').hidden = points.length > 1;
   } catch (e) { annoncer(expliquer(e)); } finally { enCours = false; actualiser(); }
@@ -255,7 +266,11 @@ async function ouvrirVideo(f) {
 }
 const limite = () => 1500 - 1;
 let chaud = false;
-function chauffer() { if (chaud) return; chaud = true; demander('prechauffer', { noms: ['sam_dec', 'sam_enc'] }).then((r) => { S.gpu = r.gpu; actualiser(); return demander('prechauffer', { noms: [prefs.qualite === 'soigne' ? 'lama' : 'migan'] }); }).catch((e) => { chaud = false; annoncer(`Les modèles d'IA n'ont pas pu démarrer : ${e.message}`, 0); }); }
+function chauffer() {
+  if (chaud) return anticiper(50, false); chaud = true;
+  demander('prechauffer', { noms: ['sam_dec', 'sam_enc'] }).then((r) => { S.gpu = r.gpu; pretIA = true; actualiser(); anticiper(0, false); return demander('prechauffer', { noms: [prefs.qualite === 'soigne' ? 'lama' : 'migan'] }); })
+    .catch((e) => { chaud = false; annoncer(`Les modèles d'IA n'ont pas pu démarrer : ${e.message}`, 0); });
+}
 const choisir = () => { if (!S.occupe) { $('fichier').value = ''; $('fichier').click(); } };
 $('depot').onclick = $('b-ouvrir').onclick = choisir; $('fichier').onchange = (e) => ouvrir(e.target.files[0]);
 $('b-accueil').onclick = () => { if (!S.occupe) { pause(); delete B.dataset.type; B.dataset.vue = B.dataset.vue === 'accueil' && S.type ? 'atelier' : 'accueil'; if (B.dataset.vue === 'atelier') B.dataset.type = S.type; } };
@@ -273,7 +288,7 @@ const heure = (t) => { t = Math.max(0, t); return `${Math.floor(t / 60)}:${Strin
 async function aller(i) {
   const [p, q] = etendue(); S.i = i = Math.min(q, Math.max(p, i)); barreTemps(); if (S.resultat) VR.currentTime = S.ts[i] - S.resultat.t0 + 0.4 / S.ips;
   demande = i; if (enVol) return; enVol = true; const j = S.jeton;
-  try { while (demande !== null) { const k = demande; demande = null; const r = await demander('imageVideo', { i: k, max: 1920 }); if (j !== S.jeton) return r.bitmap.close(); S.bmp?.close?.(); S.bmp = r.bitmap; if (k === S.i) refaireCalques(); else dessiner(); } } catch (e) { annoncer(expliquer(e)); } finally { enVol = false; }
+  try { while (demande !== null) { const k = demande; demande = null; const r = await demander('imageVideo', { i: k, max: 1920 }); if (j !== S.jeton) return r.bitmap.close(); S.bmp?.close?.(); S.bmp = r.bitmap; if (k === S.i) { refaireCalques(); anticiper(); } else dessiner(); } } catch (e) { annoncer(expliquer(e)); } finally { enVol = false; }
 }
 VR.addEventListener('seeked', dessiner); VR.addEventListener('loadeddata', dessiner);
 async function lire() {

@@ -3,7 +3,9 @@ import * as ort from 'onnxruntime-web/webgpu';
 import * as mb from 'mediabunny';
 import * as M from './moteur.js';
 
+const AIDE = self.name === 'aide'; // le même script sert aussi au fil qui occupe le second cœur
 const etat = { image: null, video: null, empreintes: new Map(), annule: false, gpu: false };
+let emettre = (m, tr = []) => postMessage(m, tr); // le second fil répond, lui, par le canal reçu de la page
 class Annulation extends Error {}
 const verifier = () => { if (etat.annule) throw new Annulation('annulé'); };
 const souffler = () => new Promise((r) => setTimeout(r, 0)); // laisse passer les messages (annulation, aperçus)
@@ -13,7 +15,7 @@ const progres = (etape, part, extra) => postMessage({ evt: 'progres', etape, par
 
 const attentes = new Map();
 function ressource(nom) {
-  return new Promise((ok, ko) => { attentes.set(nom, { ok, ko }); postMessage({ evt: 'besoin', nom }); });
+  return new Promise((ok, ko) => { if (!attentes.has(nom)) attentes.set(nom, []); attentes.get(nom).push({ ok, ko }); emettre({ evt: 'besoin', nom }); });
 }
 async function degonfler(octets) {
   return new Uint8Array(await new Response(new Blob([octets]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
@@ -21,7 +23,9 @@ async function degonfler(octets) {
 // Format « .pack » : en-tête JSON, graphe ONNX, poids en 8 bits avec une échelle par canal (voir outils/preparer_modeles.py).
 function deballer(u) {
   const lh = new DataView(u.buffer, u.byteOffset).getUint32(0, true), e = JSON.parse(new TextDecoder().decode(u.subarray(4, 4 + lh)));
-  const g0 = 4 + lh, graphe = u.slice(g0, g0 + e.graphe), b0 = u.byteOffset + g0 + e.graphe + ((4 - (e.graphe % 4)) % 4);
+  const g0 = 4 + lh, graphes = {}; let g = g0;
+  for (const [t, n] of Object.entries(e.graphes)) { graphes[t] = u.slice(g, g + n); g += n; }
+  const b0 = u.byteOffset + g + ((4 - ((g - g0) % 4)) % 4);
   const poids = new Float32Array(e.total / 4); let p = 0;
   for (const t of e.t) {
     if (t.m === 'f32') poids.set(new Float32Array(u.buffer.slice(b0 + t.o, b0 + t.o + t.n * 4)), p);
@@ -31,7 +35,7 @@ function deballer(u) {
     }
     p += t.n;
   }
-  return { graphe, poids: new Uint8Array(poids.buffer) };
+  return { graphes, poids: new Uint8Array(poids.buffer) };
 }
 
 let moteurPret = null;
@@ -40,79 +44,120 @@ function preparerOrt() {
     ort.env.logLevel = 'error';
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
     ort.env.wasm.wasmBinary = (await degonfler(await ressource('ort'))).buffer;
-    try { etat.gpu = !!(navigator.gpu && await navigator.gpu.requestAdapter()); } catch { etat.gpu = false; }
+    try { etat.gpu = !!(!AIDE && navigator.gpu && await navigator.gpu.requestAdapter()); } catch { etat.gpu = false; }
   })());
 }
-const sessions = new Map();
-function session(nom, forcerCpu = false) {
-  if (!sessions.has(nom)) sessions.set(nom, (async () => {
+const sessions = new Map(), paquets = new Map();
+const TAILLES = { lama: 256, migan: 512, sam_dec: 0 };
+function session(nom, taille = TAILLES[nom], forcerCpu = false) {
+  const cle = nom + taille;
+  if (!sessions.has(cle)) sessions.set(cle, (async () => {
     await preparerOrt();
-    const { graphe, poids } = deballer(await degonfler(await ressource(nom)));
-    const creer = (ep) => ort.InferenceSession.create(graphe, { executionProviders: ep, externalData: [{ path: 'w.bin', data: poids }], graphOptimizationLevel: 'all' });
+    if (!paquets.has(nom)) { const p = ressource(nom).then(degonfler).then(deballer); paquets.set(nom, p); p.catch(() => paquets.delete(nom)); }
+    const { graphes, poids } = await paquets.get(nom); if (nom !== 'sam_enc') paquets.delete(nom); // seul SlimSAM sert en plusieurs tailles
+    const creer = (ep) => ort.InferenceSession.create(graphes[taille], { executionProviders: ep, externalData: [{ path: 'w.bin', data: poids }], graphOptimizationLevel: 'all' });
     const gpu = etat.gpu && !forcerCpu && nom !== 'sam_dec';
     if (gpu) { try { const s = await creer(['webgpu', 'wasm']); s.gpu = true; return s; } catch (e) { console.warn('WebGPU indisponible pour', nom, e); } }
     return creer(['wasm']);
-  })().catch((e) => { sessions.delete(nom); throw e; }));
-  return sessions.get(nom);
+  })().catch((e) => { sessions.delete(cle); throw e; }));
+  return sessions.get(cle);
+}
+
+// Sans carte graphique, un second fil calcule en même temps que celui-ci : les deux cœurs travaillent.
+// (Les fils partagés de WebAssembly sont interdits à une page ouverte par double-clic.)
+let aide = null;
+function second() {
+  if (AIDE || etat.gpu || (navigator.hardwareConcurrency || 1) < 2) return null;
+  if (aide === null) {
+    // C'est la page qui crée ce fil (un fil n'a pas le droit d'en créer un autre en file://) ; on lui parle par un canal direct.
+    const { port1: w, port2 } = new MessageChannel(), att = new Map(); let num = 0;
+    w.onmessage = ({ data }) => {
+      if (data.evt === 'besoin') ressource(data.nom).then((o) => w.postMessage({ ressource: data.nom, octets: o }, [o.buffer]), () => w.postMessage({ ressource: data.nom }));
+      else if (data.id) { const a = att.get(data.id); att.delete(data.id); if (data.erreur) a?.ko(new Error(data.erreur)); else a?.ok(data.r); }
+    };
+    aide = { perdue() { aide = false; for (const a of att.values()) a.ko(new Error('AIDE')); att.clear(); }, demander: (action, args) => new Promise((ok, ko) => { const id = ++num; att.set(id, { ok, ko }); w.postMessage({ id, action, args }); }) };
+    postMessage({ evt: 'aide', port: port2 }, [port2]);
+  }
+  return aide || null;
+}
+
+// Lance un modèle, ici ou sur le second fil. flux : { nom: [type, données, dimensions] }.
+let tour = Promise.resolve();
+async function executer(nom, taille, flux, loin = false) {
+  const a = loin && second();
+  if (a) try { return await a.demander('executer', { nom, taille, flux }); } catch (e) { console.warn('second fil', e); }
+  const s = await session(nom, taille);
+  const lancer = async () => {
+    const e = {}; for (const [k, v] of Object.entries(flux)) e[k] = new ort.Tensor(...v);
+    const r = await s.run(e), o = { gpu: !!s.gpu }; for (const k of s.outputNames) { o[k] = { d: await r[k].getData(), dims: [...r[k].dims] }; r[k].dispose?.(); } return o;
+  };
+  const p = tour.then(lancer, lancer); tour = p.catch(() => {}); return p; // un seul calcul à la fois par fil
 }
 
 /* ---------- Effacement par IA ---------- */
 
-// img : RGB flottant 512x512, trou : Uint8Array 512x512. Renvoie du RGB flottant 512x512.
-async function peindre512(img, trou, qualite) {
-  const n = 512 * 512, nom = qualite === 'soigne' ? 'lama' : 'migan', s = await session(nom); let flux, sortie;
-  const masque = new Float32Array(n); for (let i = 0; i < n; i++) masque[i] = trou[i];
+// img : RGB flottant T x T, trou : Uint8Array T x T. Renvoie du RGB flottant T x T.
+async function peindre(img, trou, nom) {
+  const T = TAILLES[nom], n = T * T; let flux, correct = false, sortie, gpu = false;
   if (nom === 'lama') {
     const e = new Float32Array(n * 3); for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) e[c * n + i] = img[i * 3 + c] / 255;
-    flux = { image: new ort.Tensor('float32', e, [1, 3, 512, 512]), mask: new ort.Tensor('float32', masque, [1, 1, 512, 512]) };
+    flux = { image: ['float32', e, [1, 3, T, T]], mask: ['float32', Float32Array.from(trou), [1, 1, T, T]] };
   } else {
     const e = new Uint8Array(n * 3), m = new Uint8Array(n);
     for (let i = 0; i < n; i++) { m[i] = trou[i] ? 0 : 255; for (let c = 0; c < 3; c++) e[c * n + i] = img[i * 3 + c]; }
-    flux = { image: new ort.Tensor('uint8', e, [1, 3, 512, 512]), mask: new ort.Tensor('uint8', m, [1, 1, 512, 512]) };
+    flux = { image: ['uint8', e, [1, 3, T, T]], mask: ['uint8', m, [1, 1, T, T]] };
   }
-  let correct = true;
   try {
-    const r = await s.run(flux), d = r[s.outputNames[0]].data; sortie = new Float32Array(n * 3);
+    const r = await executer(nom, T, flux, true); gpu = r.gpu; const d = Object.values(r).find((v) => v.d).d; sortie = new Float32Array(n * 3);
     let ecart = 0, k = 0;
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const v = Math.min(255, Math.max(0, d[c * n + i])); sortie[i * 3 + c] = v; if (!trou[i]) { ecart += Math.abs(v - img[i * 3 + c]); k++; } }
     correct = Number.isFinite(ecart) && (!k || ecart / k < 30);
-  } catch (e) { if (!s.gpu) throw e; console.warn(e); correct = false; }
-  if (!correct && s.gpu) { // certaines cartes graphiques calculent faux : on repasse alors sur le processeur
-    sessions.delete(nom); try { await s.release(); } catch { /* sans gravité */ }
-    await session(nom, true); return peindre512(img, trou, qualite);
+  } catch (e) { gpu = !!(await session(nom)).gpu; if (!gpu) throw e; console.warn(e); }
+  if (!correct && gpu) { // certaines cartes graphiques calculent faux : on repasse alors sur le processeur
+    const s = await session(nom); sessions.delete(nom + T); try { await s.release(); } catch { /* sans gravité */ }
+    await session(nom, T, true); return peindre(img, trou, nom);
   }
   return sortie;
 }
 
 /** Efface `trou` dans px (RGBA, w x h), sur place. Traite par fenêtres carrées adaptées à l'épaisseur du trou. */
 async function effacerDans(px, w, h, trou, qualite, avance = () => {}) {
+  const nom = qualite === 'soigne' ? 'lama' : 'migan', T = TAILLES[nom];
   const reste = trou.slice(), dedans = M.distanceAuMasque(trou, w, h, true);
   const { liste } = M.composantes(M.dilater(trou, w, h, 12), w, h);
   const taches = [];
   for (const c of liste) {
     let ep = 0; for (let y = c.y; y < c.y + c.h; y++) for (let x = c.x; x < c.x + c.w; x++) { const v = dedans[y * w + x]; if (v < 1e5 && v > ep) ep = v; }
     const grand = Math.max(c.w, c.h);
-    let S = Math.max(320, Math.round(Math.min(grand * 2, Math.max(512, ep * 7))));
+    let S = Math.max(T === 256 ? 256 : 320, Math.round(Math.min(grand * 2, Math.max(512, ep * 7))));
     if (grand * 1.6 <= S) { taches.push({ x: c.x + c.w / 2, y: c.y + c.h / 2, S, tout: c }); continue; }
     const nx = Math.max(1, Math.ceil(c.w / (S / 2))), ny = Math.max(1, Math.ceil(c.h / (S / 2)));
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) taches.push({ x: c.x + ((i + 0.5) * c.w) / nx, y: c.y + ((j + 0.5) * c.h) / ny, S, cw: c.w / nx / 2 + 1, ch: c.h / ny / 2 + 1 });
   }
-  for (let t = 0; t < taches.length; t++) {
-    verifier(); avance(t / taches.length); const a = taches[t];
-    const cw = Math.min(w, a.S), ch = Math.min(h, a.S);
-    const x0 = Math.round(Math.min(w - cw, Math.max(0, a.x - cw / 2))), y0 = Math.round(Math.min(h - ch, Math.max(0, a.y - ch / 2)));
-    const m = new Uint8Array(cw * ch); let n = 0;
-    const ici = (x, y) => a.tout ? x >= a.tout.x && x < a.tout.x + a.tout.w && y >= a.tout.y && y < a.tout.y + a.tout.h : Math.abs(x - a.x) <= a.cw && Math.abs(y - a.y) <= a.ch;
-    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (reste[(y0 + y) * w + x0 + x]) { m[y * cw + x] = 1; if (ici(x0 + x, y0 + y)) n++; }
-    if (!n) continue;
-    const img = M.extraireRVB(px, w, x0, y0, cw, ch), ex = 512 / cw, ey = 512 / ch, petit = M.redim(img, cw, ch, 512, 512);
-    const mf = M.redim(Float32Array.from(m), cw, ch, 512, 512, 1), mp = new Uint8Array(512 * 512); for (let i = 0; i < mp.length; i++) mp[i] = mf[i] > 0.01 ? 1 : 0;
-    const res = await peindre512(petit, mp, qualite); verifier();
-    let grandRes = M.redim(res, 512, 512, cw, ch);
-    if (Math.max(cw, ch) > 640 && n < 1.2e6) {
-      const connuFlou = M.redim(petit, 512, 512, cw, ch), g = grandRes.slice(), f = img.slice();
+  // Les fenêtres s'enchaînent : pendant que l'IA peint la suivante sur l'autre cœur, celui-ci remet la texture dans la précédente.
+  const vu = taches.length > 1 ? px.slice() : px, lancer = (t) => {
+    for (; t < taches.length; t++) {
+      const a = taches[t], cw = Math.min(w, a.S), ch = Math.min(h, a.S);
+      const x0 = Math.round(Math.min(w - cw, Math.max(0, a.x - cw / 2))), y0 = Math.round(Math.min(h - ch, Math.max(0, a.y - ch / 2)));
+      const m = new Uint8Array(cw * ch); let n = 0;
+      const ici = (x, y) => a.tout ? x >= a.tout.x && x < a.tout.x + a.tout.w && y >= a.tout.y && y < a.tout.y + a.tout.h : Math.abs(x - a.x) <= a.cw && Math.abs(y - a.y) <= a.ch;
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (reste[(y0 + y) * w + x0 + x]) { m[y * cw + x] = 1; if (ici(x0 + x, y0 + y)) n++; }
+      if (!n) continue;
+      const petit = M.redim(M.extraireRVB(vu, w, x0, y0, cw, ch), cw, ch, T, T);
+      const mf = M.redim(Float32Array.from(m), cw, ch, T, T, 1), mp = new Uint8Array(T * T); for (let i = 0; i < mp.length; i++) mp[i] = mf[i] > 0.01 ? 1 : 0;
+      const p = peindre(petit, mp, nom); p.catch(() => {}); return { t, a, cw, ch, x0, y0, m, n, ici, petit, p };
+    }
+    return null;
+  };
+  for (let f = lancer(0); f;) {
+    verifier(); avance(f.t / taches.length); const { a, cw, ch, x0, y0, m, n, ici, petit } = f, res = await f.p; verifier();
+    const img = M.extraireRVB(px, w, x0, y0, cw, ch), grandRes = M.redim(res, T, T, cw, ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) { const i = y * cw + x; if (!m[i] || !ici(x0 + x, y0 + y)) continue; const j = (y0 + y) * w + x0 + x; reste[j] = 0; if (vu !== px) for (let c = 0; c < 3; c++) vu[j * 4 + c] = grandRes[i * 3 + c]; }
+    const apres = lancer(f.t + 1);
+    if (Math.max(cw, ch) > T * 1.25 && n < 1.2e6) {
+      const connuFlou = M.redim(petit, T, T, cw, ch), g = grandRes.slice(), fin = img.slice();
       for (let i = 0; i < m.length; i++) if (!m[i]) for (let c = 0; c < 3; c++) g[i * 3 + c] = connuFlou[i * 3 + c];
-      M.rendreDetails(f, g, m, cw, ch); for (let i = 0; i < m.length; i++) if (m[i]) for (let c = 0; c < 3; c++) grandRes[i * 3 + c] = f[i * 3 + c];
+      M.rendreDetails(fin, g, m, cw, ch); for (let i = 0; i < m.length; i++) if (m[i]) for (let c = 0; c < 3; c++) grandRes[i * 3 + c] = fin[i * 3 + c];
     }
     // couture : on aligne la lumière sur les pixels connus qui bordent le trou
     const zone = { w: cw, h: ch, px: new Uint8ClampedArray(cw * ch * 4), dist: M.distanceAuMasque(m, cw, ch) };
@@ -121,41 +166,45 @@ async function effacerDans(px, w, h, trou, qualite, avance = () => {}) {
     for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
       const i = y * cw + x, j = (y0 + y) * w + x0 + x;
       const bord = !m[i] && zone.dist[i] < 3; if (!(m[i] || bord) || !ici(x0 + x, y0 + y) && !(a.tout && bord)) continue;
-      for (let c = 0; c < 3; c++) px[j * 4 + c] = zone.px[i * 4 + c]; reste[j] = 0;
+      for (let c = 0; c < 3; c++) px[j * 4 + c] = zone.px[i * 4 + c];
     }
+    f = apres;
   }
   avance(1);
 }
 
 /* ---------- Sélection automatique (SlimSAM) ---------- */
 
-async function empreinte(cle, dessiner, w, h) {
+// Empreinte d'une vue carrée { x0, y0, S } de l'image (pixels source), calculée en `taille` px. dessiner(ctx) dessine l'image entière.
+const entiere = (w, h) => ({ x0: 0, y0: 0, S: Math.max(w, h) });
+const tailleEntiere = () => (etat.gpu ? 1024 : 672);
+function empreinte(cle, dessiner, vue, taille, loin = false) {
   if (etat.empreintes.has(cle)) return etat.empreintes.get(cle);
   const p = (async () => {
-    const s = await session('sam_enc'), e = 1024 / Math.max(w, h), W = Math.round(w * e), H = Math.round(h * e);
-    const c = new OffscreenCanvas(1024, 1024), x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; dessiner(x, W, H);
-    const d = x.getImageData(0, 0, 1024, 1024).data, n = 1024 * 1024, t = new Float32Array(n * 3), moy = [123.675, 116.28, 103.53], ec = [58.395, 57.12, 57.375];
-    for (let y = 0; y < H; y++) for (let u = 0; u < W; u++) { const i = y * 1024 + u; for (let k = 0; k < 3; k++) t[k * n + i] = (d[i * 4 + k] - moy[k]) / ec[k]; }
-    const r = await s.run({ pixel_values: new ort.Tensor('float32', t, [1, 3, 1024, 1024]) });
-    const lire = async (v) => new ort.Tensor('float32', await v.getData(), v.dims);
-    return { e: await lire(r.image_embeddings), p: await lire(r.image_positional_embeddings), ech: e, W, H };
+    const n = taille * taille, c = new OffscreenCanvas(taille, taille), x = c.getContext('2d', { willReadFrequently: true }), k = taille / vue.S; x.imageSmoothingQuality = 'high';
+    x.setTransform(k, 0, 0, k, -vue.x0 * k, -vue.y0 * k); await dessiner(x);
+    const d = x.getImageData(0, 0, taille, taille).data, t = new Float32Array(n * 3), moy = [123.675, 116.28, 103.53], ec = [58.395, 57.12, 57.375];
+    for (let i = 0; i < n; i++) if (d[i * 4 + 3]) for (let q = 0; q < 3; q++) t[q * n + i] = (d[i * 4 + q] - moy[q]) / ec[q];
+    const r = await executer('sam_enc', taille, { pixel_values: ['float32', t, [1, 3, taille, taille]] }, loin), lire = (v) => ['float32', v.d, v.dims];
+    return { e: lire(r.image_embeddings), p: lire(r.image_positional_embeddings), ...vue, taille };
   })();
   etat.empreintes.set(cle, p); p.catch(() => etat.empreintes.delete(cle));
-  if (etat.empreintes.size > 3) etat.empreintes.delete(etat.empreintes.keys().next().value);
+  if (etat.empreintes.size > 6) etat.empreintes.delete(etat.empreintes.keys().next().value);
   return p;
 }
 // points : [[x, y, etiquette]] en pixels source (1 = dedans, 0 = dehors, 2 et 3 = coins d'un cadre). Masques rendus en W x H.
 async function decouper(emp, points, W, H, w) {
-  const s = await session('sam_dec'), n = points.length, k = emp.ech;
-  const r = await s.run({
-    input_points: new ort.Tensor('float32', Float32Array.from(points.flatMap((p) => [p[0] * k, p[1] * k])), [1, 1, n, 2]),
-    input_labels: new ort.Tensor('int64', BigInt64Array.from(points.map((p) => BigInt(p[2]))), [1, 1, n]),
+  const n = points.length, k = 1024 / emp.S;
+  const r = await executer('sam_dec', 0, {
+    input_points: ['float32', Float32Array.from(points.flatMap((p) => [(p[0] - emp.x0) * k, (p[1] - emp.y0) * k])), [1, 1, n, 2]],
+    input_labels: ['int64', BigInt64Array.from(points.map((p) => BigInt(p[2]))), [1, 1, n]],
     image_embeddings: emp.e, image_positional_embeddings: emp.p,
   });
-  const l = r.pred_masks.data, sc = r.iou_scores.data, f = (w / W) * k / 4, out = [];
+  const L = emp.taille / 4, l = r.pred_masks.d, sc = r.iou_scores.d, q = w / W, f = L / emp.S, out = [];
+  const xa = Math.max(0, Math.ceil(emp.x0 / q - 0.5)), xb = Math.min(W, Math.ceil((emp.x0 + emp.S) / q - 0.5)), ya = Math.max(0, Math.ceil(emp.y0 / q - 0.5)), yb = Math.min(H, Math.ceil((emp.y0 + emp.S) / q - 0.5));
   for (let m = 0; m < 3; m++) {
-    const o = new Uint8Array(W * H), b = l.subarray(m * 65536, (m + 1) * 65536); let aire = 0;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (M.lireChamp(b, 256, 256, (x + 0.5) * f - 0.5, (y + 0.5) * f - 0.5) > 0) { o[y * W + x] = 1; aire++; }
+    const o = new Uint8Array(W * H), b = l.subarray(m * L * L, (m + 1) * L * L); let aire = 0;
+    for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) if (M.lireChamp(b, L, L, ((x + 0.5) * q - emp.x0) * f - 0.5, ((y + 0.5) * q - emp.y0) * f - 0.5) > 0) { o[y * W + x] = 1; aire++; }
     out.push({ masque: o, score: sc[m], aire });
   }
   return out.sort((a, b) => a.aire - b.aire);
@@ -218,14 +267,26 @@ async function suivre(an, objet, avance) {
   const cles = objet.cles.map((c) => ({ k: c.i - an.a, m: M.redimMasque(c.m, c.w, c.h, w, h) })).filter((c) => c.k >= 0 && c.k < n).sort((p, q) => p.k - q.k);
   if (!cles.length) return res;
   if (objet.fixe) { for (let k = 0; k < n; k++) { let c = cles[0]; for (const d of cles) if (d.k <= k) c = d; res[k] = c.m; } return res; }
-  const sam = (await session('sam_enc')), pas = objet.pas || (sam.gpu ? (n > 450 ? 2 : 1) : n > 160 ? Math.ceil(n / 40) : 4); let fait = 0;
-  const affiner = async (k, m, seuil) => {
+  await preparerOrt();
+  const pas = objet.pas || (etat.gpu ? (n > 450 ? 2 : 1) : n > 160 ? Math.ceil(n / 40) : 4), v = etat.video, s = v.w / w, prets = new Map(); let fait = 0, rythme = 1;
+  // SlimSAM regarde l'objet en gros plan : la même finesse que l'image entière en 1024 px, pour 10 à 40 fois moins de calcul.
+  const vueDe = (c, large) => {
+    const cote = Math.max(v.w, v.h), S = Math.max(cote * 0.2, Math.max(c.w, c.h) * s * large); if (S > cote * 0.8) return { ...entiere(v.w, v.h), taille: 672 };
+    return { x0: Math.max(0, Math.min(v.w - S, (c.x + c.w / 2) * s - S / 2)), y0: Math.max(0, Math.min(v.h - S, (c.y + c.h / 2) * s - S / 2)), S, taille: S <= cote * 0.28 ? 224 : 448 };
+  };
+  const regarder = (k, { taille, ...vue }, loin) => empreinte(`v${an.a + k}:${taille}:${Math.round(vue.x0)}:${Math.round(vue.y0)}:${Math.round(vue.S)}`, async (x) => x.drawImage(await createImageBitmap(await an.jpeg[k]), 0, 0, v.w, v.h), vue, taille, loin);
+  const affiner = async (k, m, seuil, vue = null) => {
     const c = M.cadre(m, w, h); if (!c || c.w * c.h < 60) return null;
-    const v = etat.video, bmp = await createImageBitmap(await an.jpeg[k]);
-    const emp = await empreinte('v' + an.a + ':' + (an.a + k), (x, W, H) => x.drawImage(bmp, 0, 0, W, H), v.w, v.h);
-    const s = v.w / w, d = M.distanceAuMasque(m, w, h, true); let best = 0; for (let i = 1; i < d.length; i++) if (d[i] < 1e5 && d[i] > d[best]) best = i;
+    let emp = prets.get(k); prets.delete(k);
+    if (emp) { // vue préparée d'avance d'après une prévision : encore faut-il que l'objet soit bien dedans
+      emp = await emp.catch(() => null); const g = emp && emp.S * 0.06;
+      if (emp && ((c.x * s > 2 && c.x * s < emp.x0 + g) || (c.y * s > 2 && c.y * s < emp.y0 + g) || ((c.x + c.w) * s < v.w - 2 && (c.x + c.w) * s > emp.x0 + emp.S - g) || ((c.y + c.h) * s < v.h - 2 && (c.y + c.h) * s > emp.y0 + emp.S - g))) emp = emp.taille === 672 ? emp : null;
+    }
+    emp ||= await regarder(k, vue || vueDe(c, 1.8), false);
+    const d = M.distanceAuMasque(m, w, h, true); let best = 0; for (let i = 1; i < d.length; i++) if (d[i] < 1e5 && d[i] > d[best]) best = i;
     const px = 3 + c.w * 0.04, py = 3 + c.h * 0.04, pts = [[(best % w) * s, ((best / w) | 0) * s, 1], [(c.x - px) * s, (c.y - py) * s, 2], [(c.x + c.w + px) * s, (c.y + c.h + py) * s, 3]];
     let top = null; for (const r of await decouper(emp, pts, w, h, v.w)) { const o = M.nettoyer(r.masque, w, h), q = M.iou(o, m) + r.score * 0.1; if (!top || q > top.q) top = { m: o, q }; }
+    if (top) rythme = top.q > 0.82 ? 2 : 1; // l'objet change vite : on le revoit à chaque image
     return top && top.q - 0.1 >= seuil ? top.m : null;
   };
   // Déplacement de l'objet entre deux images voisines, d'après les points visibles dans le masque.
@@ -242,20 +303,36 @@ async function suivre(an, objet, avance) {
     return q > 0 && e / q > 17;
   };
   const parcourir = async (cle, fin) => {
-    const s = fin >= cle.k ? 1 : -1; let ref = cle.m, H = M.IDENTITE, m = cle.m, vit = M.IDENTITE, perdu = 0, ancre = cle.k; res[cle.k] = m;
-    const auto = !!(await affiner(cle.k, m, 0.72)); // si la forme dessinée ne correspond pas à un objet, on garde le dessin tel quel
+    const s = fin >= cle.k ? 1 : -1; let ref = cle.m, H = M.IDENTITE, m = cle.m, vit = M.IDENTITE, perdu = 0, ancre = cle.k, vu = cle.k, rates = 0; res[cle.k] = m;
+    const auto = !!(await affiner(cle.k, m, 0.65) || await affiner(cle.k, m, 0.65, { ...entiere(v.w, v.h), taille: 672 })); // si la forme dessinée ne correspond pas à un objet, on garde le dessin tel quel
+    // Les prochaines images à vérifier sont devinées et préparées d'avance, à tour de rôle sur les deux cœurs.
+    let prevu = cle.k;
+    const preparer = (k, m) => {
+      let g = m, t = vit, der = k, R = M.IDENTITE, base = m, nb = 0; if (!auto || !second()) return;
+      for (let j = k + s; nb < 4; j += s) {
+        if ((s > 0 ? j > fin : j < fin) || an.plan[j] !== an.plan[cle.k]) break;
+        const u = mouvement(j - s, j, g, t); t = u || t; R = M.composer(t, R); g = M.deformerMasque(base, w, h, R); const c = M.cadre(g, w, h); if (!c) break;
+        if (Math.abs(j - cle.k) % pas === 0 || (Math.abs(j - der) >= rythme && (!u || transforme(der, j, base, R)))) {
+          if (!prets.has(j)) { const p = regarder(j, vueDe(c, 1.9), nb % 2 === 0); p.catch(() => {}); prets.set(j, p); } nb++; der = j; base = g; R = M.IDENTITE; prevu = j;
+        }
+      }
+    };
+    prets.clear(); preparer(cle.k, m);
     for (let k = cle.k + s; s > 0 ? k <= fin : k >= fin; k += s) {
       verifier(); if (an.plan[k] !== an.plan[cle.k]) break; // l'objet n'est plus suivi après un changement de plan
       if (M.cadre(m, w, h)) {
         const t = mouvement(k - s, k, m, vit); if (t) { vit = t; perdu = 0; } else if (++perdu > 12) vit = M.IDENTITE;
         H = M.composer(vit, H); m = M.deformerMasque(ref, w, h, H); res[k] = m;
-        if (auto && (Math.abs(k - cle.k) % pas === 0 || perdu === 1 || k === fin || transforme(ancre, k, ref, H))) {
-          const f = await affiner(k, m, 0.5);
+        if (auto && (prets.has(k) || Math.abs(k - cle.k) % pas === 0 || k === fin || ((etat.gpu || Math.abs(k - vu) >= rythme) && (perdu === 1 || transforme(ancre, k, ref, H))))) {
+          let f = await affiner(k, m, 0.5); vu = k;
+          if (f) rates = 0; else if (rates++ % 3 === 0 && !etat.gpu) f = await affiner(k, m, 0.5, { ...entiere(v.w, v.h), taille: 672 }); // le gros plan hésite : on regarde l'image entière
           if (f) { // entre deux contours sûrs, on réunit la prévision partie de l'un et celle partie de l'autre
-            res[k] = ref = m = f; H = M.IDENTITE; let g = f, R = M.IDENTITE, v = M.IDENTITE;
+            if (rythme === 1) { const u = f.slice(); for (let i = 0; i < u.length; i++) if (m[i]) u[i] = 1; res[k] = u; } else res[k] = f; // en plein mouvement, mieux vaut trop couvrir que laisser une patte
+            ref = m = f; H = M.IDENTITE; let g = f, R = M.IDENTITE, v = M.IDENTITE;
             for (let q = k - s; q !== ancre; q -= s) { const t2 = mouvement(q + s, q, g, v); if (t2) v = t2; R = M.composer(v, R); g = M.deformerMasque(f, w, h, R); const u = res[q].slice(); for (let i = 0; i < u.length; i++) if (g[i]) u[i] = 1; res[q] = u; }
             ancre = k;
           }
+          if (s > 0 ? k >= prevu : k <= prevu) preparer(k, m);
         }
       }
       if (++fait % 3 === 0) { avance(Math.min(1, fait / n)); await souffler(); }
@@ -313,7 +390,7 @@ async function camera(an, unions) {
 // Recalage direct de l'image k sur l'image r, à partir d'une première estimation.
 function direct(an, k, r, H0) {
   const { w, h } = an, da = an.dist[k], db = an.dist[r]; an.pts ??= new Map();
-  if (!an.pts.has(k)) { an.pts.set(k, M.coins(an.gris[k], w, h, (i) => !da || da[i] > 6, Math.round(w / 16), 110)); if (an.pts.size > 80) an.pts.delete(an.pts.keys().next().value); }
+  if (!an.pts.has(k)) { an.pts.set(k, M.coins(an.gris[k], w, h, (i) => !da || da[i] > 6, Math.round(w / 16), 80)); if (an.pts.size > 80) an.pts.delete(an.pts.keys().next().value); }
   const P = [], D = [];
   for (const p of an.pts.get(k)) { const q = M.appliquer(H0, p[0], p[1]); if (q[0] > 3 && q[1] > 3 && q[0] < w - 4 && q[1] < h - 4 && (!db || db[Math.round(q[1]) * w + Math.round(q[0])] > 6)) { P.push(p); D.push(q); } }
   if (P.length < 14) return null;
@@ -340,11 +417,12 @@ async function rendreVideo({ a, b, masques, marge, methode, qualite, sortie, son
   };
   const valide = (k) => { const d = an.dist[k]; if (!d) return () => true; return (x, y) => d[Math.min(h - 1, (y / echY) | 0) * w + Math.min(w - 1, (x / ech) | 0)] > r + 1.8; };
 
-  const refs = [], synth = [], versRef = (k, j) => {
-    if (an.cumul[k] === M.IDENTITE && an.cumul[j] === M.IDENTITE) return null;
-    const H0 = M.composer(M.inverser(an.cumul[j]), an.cumul[k]), H = direct(an, k, j, H0) || H0; // k -> j, coordonnées réduites
+  const refs = [], synth = [], immobile = (k, j) => an.cumul[k] === M.IDENTITE && an.cumul[j] === M.IDENTITE, approche = (k, j) => M.composer(M.inverser(an.cumul[j]), an.cumul[k]);
+  const versRef = (k, j, grossier = false) => { // passe de l'image k à l'image j
+    if (immobile(k, j)) return null;
+    const H0 = approche(k, j), H = (!grossier && direct(an, k, j, H0)) || H0; // coordonnées réduites
     const g = M.composer([ech, 0, (ech - 1) / 2, 0, echY, (echY - 1) / 2, 0, 0, 1], M.composer(H, [1 / ech, 0, (1 / ech - 1) / 2, 0, 1 / echY, (1 / echY - 1) / 2, 0, 0, 1]));
-    return M.deplacementMax(g, v.w, v.h) < 0.3 ? null : g;
+    return !grossier && M.deplacementMax(g, v.w, v.h) < 0.3 ? null : g;
   };
   // Images proches d'abord, mais espacées d'au moins un quart de seconde : si un bout d'objet échappe au suivi, il ne domine pas la médiane.
   const ecart = Math.max(2, Math.round(v.ips * 0.25)), voisines = (k) => {
@@ -353,8 +431,8 @@ async function rendreVideo({ a, b, masques, marge, methode, qualite, sortie, son
   };
   const sources = (k) => {
     const l = [];
-    for (const s of voisines(k)) l.push({ px: s.px, W: v.w, H: v.h, valide: s.valide, get T() { const t = versRef(k, s.k); Object.defineProperty(this, 'T', { value: t }); return t; } });
-    for (const s of synth) if (an.plan[s.k] === an.plan[k]) l.push({ px: s.px, W: v.w, H: v.h, synth: s.m, valide: (x, y) => s.m[Math.round(y) * v.w + Math.round(x)] === 1, T: s.k === k ? null : versRef(k, s.k) });
+    for (const s of voisines(k)) l.push({ px: s.px, W: v.w, H: v.h, valide: s.valide, get T0() { return versRef(k, s.k, true); }, get T() { const t = versRef(k, s.k); Object.defineProperty(this, 'T', { value: t }); return t; } });
+    for (const s of synth) if (an.plan[s.k] === an.plan[k]) l.push({ px: s.px, W: v.w, H: v.h, synth: s.m, valide: (x, y) => s.m[Math.round(y) * v.w + Math.round(x)] === 1, get T0() { return s.k === k ? null : versRef(k, s.k, true); }, get T() { const t = s.k === k ? null : versRef(k, s.k); Object.defineProperty(this, 'T', { value: t }); return t; } });
     return l;
   };
   // Complète une image ; ce qu'aucune autre image ne montre est peint par l'IA, puis réutilisé partout pour rester stable.
@@ -372,7 +450,8 @@ async function rendreVideo({ a, b, masques, marge, methode, qualite, sortie, son
     for (let y = 0; y < z.h; y++) { px.set(z.px.subarray(y * z.w * 4, (y + 1) * z.w * 4), ((z.y + y) * v.w + z.x) * 4); for (let x = 0; x < z.w; x++) { const i = y * z.w + x; if (f.manque[i] || (d[i] <= 2 && z.dist[i] <= 0)) m[(z.y + y) * v.w + z.x + x] = 1; } }
     await effacerDans(px, v.w, v.h, m, qualite);
     for (let y = 0; y < z.h; y++) z.px.set(px.subarray(((z.y + y) * v.w + z.x) * 4, ((z.y + y) * v.w + z.x + z.w) * 4), y * z.w * 4);
-    if (synth.length < 14) synth.push({ k, px, m });
+    // Le raccord sert aussi aux autres images, avec un peu de son pourtour : sans lui, chaque image réclamerait un nouveau calcul pour un liseré.
+    if (synth.length < 14) synth.push({ k, px, m: M.dilater(m, v.w, v.h, Math.ceil(5 * ech)) });
     return true;
   };
 
@@ -440,13 +519,47 @@ async function rendreVideo({ a, b, masques, marge, methode, qualite, sortie, son
 /* ---------- Dialogue avec la page ---------- */
 
 const actions = {
-  async prechauffer({ noms }) { await preparerOrt(); for (const n of noms) await session(n); return { gpu: etat.gpu }; },
+  async prechauffer({ noms }) {
+    await preparerOrt();
+    for (const n of noms) {
+      if (n === 'sam_enc') await session(n, tailleEntiere());
+      else if (n === 'sam_dec' || !second()) await session(n);
+      else { // un premier calcul à blanc : le navigateur optimise le code pendant que vous choisissez l'objet
+        const T = TAILLES[n], t = n === 'lama' ? ['float32', Float32Array] : ['uint8', Uint8Array];
+        await executer(n, T, { image: [t[0], new t[1](T * T * 3), [1, 3, T, T]], mask: [t[0], new t[1](T * T), [1, 1, T, T]] }, true);
+        await executer('sam_enc', 448, { pixel_values: ['float32', new Float32Array(448 * 448 * 3), [1, 3, 448, 448]] }, true);
+      }
+    }
+    return { gpu: etat.gpu };
+  },
+  executer: ({ nom, taille, flux }) => executer(nom, taille, flux),
+  // Analyse l'image affichée avant même le premier clic.
+  async preparer({ source }) { await actions.regarder(source); },
+  async regarder(source) {
+    await preparerOrt(); const w = source.w || etat.video.w, h = source.h || etat.video.h;
+    return empreinte(source.type === 'image' ? source.cle : 'i' + source.i, (x) => x.drawImage(source.bitmap, 0, 0, w, h), entiere(w, h), tailleEntiere(), source.loin);
+  },
   async selectionner({ source, points, W, H }) {
-    let emp, w;
-    if (source.type === 'image') { w = source.w; emp = await empreinte(source.cle, (x, a, b) => x.drawImage(source.bitmap, 0, 0, a, b), source.w, source.h); }
-    else { const v = etat.video; w = v.w; emp = await empreinte('i' + source.i, (x, a, b) => x.drawImage(source.bitmap, 0, 0, a, b), v.w, v.h); }
+    const emp = await actions.regarder(source), w = source.w || etat.video.w;
     const un = points.length === 1 ? points[0] : null;
-    return (await decouper(emp, points, W, H, w)).map((r) => { let m = M.nettoyer(r.masque, W, H); if (un) m = M.morceauSous(m, W, H, (un[0] * W) / w, (un[1] * W) / w); return { ...r, masque: m }; });
+const trier = (l) => l.map((r) => { let m = M.nettoyer(r.masque, W, H); if (un) m = M.morceauSous(m, W, H, (un[0] * W) / w, (un[1] * W) / w); return { ...r, masque: m }; });
+    const l = trier(await decouper(emp, points, W, H, w)), h = source.h || etat.video.h, cote = Math.max(w, h), S = cote * 0.42, k0 = w / W, b0 = un && emp.taille < 1024 && M.cadre(l[2].masque, W, H);
+    if (b0 && Math.max(b0.w, b0.h) * k0 < S * 0.8) { // petit objet : un gros plan autour du clic donne un contour plus fin
+      const vue = { x0: Math.max(0, Math.min(w - S, un[0] - S / 2)), y0: Math.max(0, Math.min(h - S, un[1] - S / 2)), S };
+      const pres = trier(await decouper(await empreinte(`gp${source.cle || source.i}:${Math.round(vue.x0)}:${Math.round(vue.y0)}`, (x) => x.drawImage(source.bitmap, 0, 0, w, h), vue, 448), points, W, H, w)), c = M.cadre(pres[2].masque, W, H), g = 3;
+      const coupe = !c || (vue.x0 > 0 && c.x * k0 < vue.x0 + g) || (vue.y0 > 0 && c.y * k0 < vue.y0 + g) || (vue.x0 + S < w - 1 && (c.x + c.w) * k0 > vue.x0 + S - g) || (vue.y0 + S < h - 1 && (c.y + c.h) * k0 > vue.y0 + S - g);
+      if (!coupe && pres[2].score > 0.6) return pres;
+    }
+    const g = l[2], c = un && emp.taille < 1024 && M.cadre(g.masque, W, H);
+    if (c) { // seconde passe, presque gratuite : le contour trouvé sert de cadre et l'objet entier se complète
+      const k = w / W, gx = 2 + c.w * 0.03, gy = 2 + c.h * 0.03; let top = null;
+      for (const r of await decouper(emp, [un, [c.x * k - 3, c.y * k - 3, 2], [(c.x + c.w) * k + 3, (c.y + c.h) * k + 3, 3]], W, H, w)) {
+        const m = r.masque; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (x < c.x - gx || y < c.y - gy || x > c.x + c.w + gx || y > c.y + c.h + gy) m[y * W + x] = 0;
+        const n = M.morceauSous(M.nettoyer(m, W, H), W, H, (un[0] * W) / w, (un[1] * W) / w), q = r.score + M.iou(n, g.masque) * 0.3; if (!top || q > top.q) top = { ...r, masque: n, q };
+      }
+      if (top.score > g.score) l[2] = { masque: top.masque, score: top.score, aire: top.aire };
+    }
+    return l;
   },
   async effacer({ px, w, h, masque, mw, mh, marge, qualite }) {
     // On ne travaille que sur la partie utile de la photo.
@@ -470,15 +583,18 @@ const actions = {
   suivre: suivreTout,
   rendre: rendreVideo,
 };
-onmessage = async ({ data }) => {
-  if (data.ressource) { const a = attentes.get(data.ressource); attentes.delete(data.ressource); if (data.octets) a?.ok(data.octets); else a?.ko(new Error('RESSOURCE:' + data.ressource)); return; }
+const recevoir = async ({ data }) => {
+  if (data.port) { emettre = (m, tr = []) => data.port.postMessage(m, tr); data.port.onmessage = recevoir; return; }
+  if (data.aidePerdue) { if (aide) aide.perdue(); return; }
+  if (data.ressource) { const l = attentes.get(data.ressource) || [], a = l.shift(); if (!l.length) attentes.delete(data.ressource); if (data.octets) a?.ok(data.octets); else a?.ko(new Error('RESSOURCE:' + data.ressource)); return; }
   if (data.annuler) { etat.annule = true; return; }
   if (data.reprendre) { etat.annule = false; return; }
   try {
     const r = await actions[data.action](data.args || {}), tr = [];
     const chercher = (o, p = 0) => { if (!o || typeof o !== 'object' || p > 4) return; if (o instanceof ImageBitmap) tr.push(o); else if (ArrayBuffer.isView(o)) { if (!tr.includes(o.buffer)) tr.push(o.buffer); } else if (!(o instanceof Blob)) for (const k of Object.values(o)) chercher(k, p + 1); };
     if (data.action !== 'ouvrirVideo' && data.action !== 'suivre') chercher(r);
-    postMessage({ id: data.id, r }, tr);
-  } catch (e) { postMessage({ id: data.id, erreur: e instanceof Annulation ? 'ANNULE' : String(e?.message || e) }); if (!(e instanceof Annulation)) console.error(e); }
+    emettre({ id: data.id, r }, tr);
+  } catch (e) { emettre({ id: data.id, erreur: e instanceof Annulation ? 'ANNULE' : String(e?.message || e) }); if (!(e instanceof Annulation)) console.error(e); }
 };
-postMessage({ evt: 'pret' });
+onmessage = recevoir;
+if (!AIDE) postMessage({ evt: 'pret' });
