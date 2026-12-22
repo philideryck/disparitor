@@ -173,11 +173,27 @@ def commandes(b):
     return libs, rp
 
 
+def version_minimale(b):
+    p = 32
+    for _ in range(struct.unpack("<I", b[16:20])[0]):
+        c, t = struct.unpack("<2I", b[p:p + 8])
+        if c in (0x24, 0x32):
+            return struct.unpack("<I", b[p + (8 if c == 0x24 else 12):][:4])[0] >> 16
+        p += t
+    return 0
+
+
 def verifier_mac(moteur):
-    """Chaque bibliothèque demandée doit exister dans l'application ou appartenir au système."""
+    """Chaque bibliothèque demandée doit exister dans l'application ou appartenir au système, et accepter macOS 14.
+
+    L'étiquette d'une roue peut mentir : PySide6 6.12 annonce macOS 14 mais ses modules exigent macOS 26, 6.10 et 6.11 macOS 15. D'où PySide6 6.9.3."""
     manque = []
     for f in machos(moteur):
-        libs, rp = commandes(f.read_bytes())
+        b = f.read_bytes()
+        libs, rp = commandes(b)
+        v = version_minimale(b)
+        if v > 14:
+            manque.append(f"{f.relative_to(moteur)} exige macOS {v}")
         for l in libs:
             if l.startswith(("/usr/lib/", "/System/")):
                 continue
@@ -207,7 +223,7 @@ def mac(atelier):
         lancer(sys.executable, "-m", "ziglang", "cc", "-target", f"{nom}-macos.14.0", "-O2", "-o", x, ICI / "lanceur_mac.c")
         lanceurs.append(x)
         m = verifier_mac(M)
-        print(puce, "bibliothèques manquantes :", m or "aucune")
+        print(puce, "problèmes :", m or "aucun")
     # les modèles ne sont présents qu'une fois
     commun = C / "Resources" / "modeles"
     for k, puce in enumerate(PUCES):
