@@ -1,5 +1,6 @@
 // Fil de calcul de Disparitor (Web Worker) : modèles d'IA, lecture, suivi et reconstruction des vidéos.
-import * as ort from 'onnxruntime-web/webgpu';
+import * as ortGpu from 'onnxruntime-web/webgpu';
+import * as ortCpu from 'onnxruntime-web/wasm';
 import * as mb from 'mediabunny';
 import * as M from './moteur.js';
 
@@ -11,6 +12,16 @@ const verifier = () => { if (etat.annule) throw new Annulation('annulé'); };
 const souffler = () => new Promise((r) => setTimeout(r, 0)); // laisse passer les messages (annulation, aperçus)
 const progres = (etape, part, extra) => postMessage({ evt: 'progres', etape, part, ...extra });
 
+// Safari, DuckDuckGo et les autres navigateurs WebKit interdisent à ce fil de lire un fichier ou un Blob, même le sien,
+// quand la page est ouverte par double-clic. La page, elle, en a le droit : elle lit alors à sa place.
+let essaiBlob = null;
+const blobLisible = () => (essaiBlob ??= new Blob([new Uint8Array(8)]).arrayBuffer().then(() => true, () => false));
+const services = new Map(); let numService = 0;
+const demanderPage = (genre, args) => new Promise((ok, ko) => { const n = ++numService; services.set(n, { ok, ko }); postMessage({ evt: 'service', n, genre, ...args }); });
+const imageDeBlob = async (blob) => (await blobLisible() ? createImageBitmap(blob) : demanderPage('image', { blob }));
+const sourceDe = async (fichier) => (await blobLisible() ? new mb.BlobSource(fichier)
+  : new mb.CustomSource({ getSize: () => fichier.size, read: async (debut, fin) => new Uint8Array(await demanderPage('octets', { blob: fichier, debut, fin })), maxCacheSize: 32 * 2 ** 20, prefetchProfile: 'fileSystem' }));
+
 /* ---------- Modèles ---------- */
 
 const attentes = new Map();
@@ -18,7 +29,8 @@ function ressource(nom) {
   return new Promise((ok, ko) => { if (!attentes.has(nom)) attentes.set(nom, []); attentes.get(nom).push({ ok, ko }); emettre({ evt: 'besoin', nom }); });
 }
 async function degonfler(octets) {
-  return new Uint8Array(await new Response(new Blob([octets]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const d = new DecompressionStream('gzip'), w = d.writable.getWriter(); w.write(octets).catch(() => {}); w.close().catch(() => {}); // sans Blob : voir blobLisible
+  return new Uint8Array(await new Response(d.readable).arrayBuffer());
 }
 // Format « .pack » : en-tête JSON, graphe ONNX, poids en 8 bits avec une échelle par canal (voir outils/preparer_modeles.py).
 function deballer(u) {
@@ -38,13 +50,17 @@ function deballer(u) {
   return { graphes, poids: new Uint8Array(poids.buffer) };
 }
 
-let moteurPret = null;
+// Deux moteurs d'IA : l'un pour la carte graphique, l'autre, bien plus léger, pour le processeur seul.
+// WebKit met une quarantaine de secondes à optimiser le premier : il reçoit toujours le second.
+let moteurPret = null, ort = ortCpu;
+const WEBKIT = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
 function preparerOrt() {
   return (moteurPret ??= (async () => {
+    try { etat.gpu = !!(!AIDE && !WEBKIT && navigator.gpu && await navigator.gpu.requestAdapter()); } catch { etat.gpu = false; }
+    if (etat.gpu) ort = ortGpu;
     ort.env.logLevel = 'error';
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
-    ort.env.wasm.wasmBinary = (await degonfler(await ressource('ort'))).buffer;
-    try { etat.gpu = !!(!AIDE && navigator.gpu && await navigator.gpu.requestAdapter()); } catch { etat.gpu = false; }
+    ort.env.wasm.wasmBinary = (await degonfler(await ressource(etat.gpu ? 'ort' : 'ortcpu'))).buffer;
   })());
 }
 const sessions = new Map(), paquets = new Map();
@@ -214,7 +230,7 @@ async function decouper(emp, points, W, H, w) {
 
 async function ouvrirVideo(fichier) {
   await fermerVideo();
-  const entree = new mb.Input({ source: new mb.BlobSource(fichier), formats: mb.ALL_FORMATS });
+  const entree = new mb.Input({ source: await sourceDe(fichier), formats: mb.ALL_FORMATS });
   const piste = await entree.getPrimaryVideoTrack(); if (!piste) throw new Error('SANS_VIDEO');
   if (!(await piste.canDecode())) throw new Error('CODEC:' + ((await piste.getCodec()) || 'inconnu'));
   const son = await entree.getPrimaryAudioTrack(), ts = [], puits = new mb.EncodedPacketSink(piste);
@@ -274,7 +290,7 @@ async function suivre(an, objet, avance) {
     const cote = Math.max(v.w, v.h), S = Math.max(cote * 0.2, Math.max(c.w, c.h) * s * large); if (S > cote * 0.8) return { ...entiere(v.w, v.h), taille: 672 };
     return { x0: Math.max(0, Math.min(v.w - S, (c.x + c.w / 2) * s - S / 2)), y0: Math.max(0, Math.min(v.h - S, (c.y + c.h / 2) * s - S / 2)), S, taille: S <= cote * 0.28 ? 224 : 448 };
   };
-  const regarder = (k, { taille, ...vue }, loin) => empreinte(`v${an.a + k}:${taille}:${Math.round(vue.x0)}:${Math.round(vue.y0)}:${Math.round(vue.S)}`, async (x) => x.drawImage(await createImageBitmap(await an.jpeg[k]), 0, 0, v.w, v.h), vue, taille, loin);
+  const regarder = (k, { taille, ...vue }, loin) => empreinte(`v${an.a + k}:${taille}:${Math.round(vue.x0)}:${Math.round(vue.y0)}:${Math.round(vue.S)}`, async (x) => x.drawImage(await imageDeBlob(await an.jpeg[k]), 0, 0, v.w, v.h), vue, taille, loin);
   const affiner = async (k, m, seuil, vue = null) => {
     const c = M.cadre(m, w, h); if (!c || c.w * c.h < 60) return null;
     let emp = prets.get(k); prets.delete(k);
@@ -585,6 +601,7 @@ const trier = (l) => l.map((r) => { let m = M.nettoyer(r.masque, W, H); if (un) 
 };
 const recevoir = async ({ data }) => {
   if (data.port) { emettre = (m, tr = []) => data.port.postMessage(m, tr); data.port.onmessage = recevoir; return; }
+  if (data.service) { const a = services.get(data.service); services.delete(data.service); data.erreur ? a?.ko(new Error(data.erreur)) : a?.ok(data.r); return; }
   if (data.aidePerdue) { if (aide) aide.perdue(); return; }
   if (data.ressource) { const l = attentes.get(data.ressource) || [], a = l.shift(); if (!l.length) attentes.delete(data.ressource); if (data.octets) a?.ok(data.octets); else a?.ko(new Error('RESSOURCE:' + data.ressource)); return; }
   if (data.annuler) { etat.annule = true; return; }

@@ -16,7 +16,8 @@ const sur = (js) => js.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\
 const polices = [['DM Sans', 400, 'dm-sans'], ['DM Sans', 500, 'dm-sans'], ['DM Sans', 700, 'dm-sans'], ['Syne', 700, 'syne'], ['Syne', 800, 'syne']].map(([n, g, d]) =>
   `@font-face{font-family:'${n}';font-weight:${g};font-display:swap;src:url(data:font/woff2;base64,${fs.readFileSync(paquet(`@fontsource/${d}/files/${d}-latin-${g}-normal.woff2`)).toString('base64')}) format('woff2')}`).join('\n');
 
-const res = { ort: gzipSync(fs.readFileSync(paquet('onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm')), { level: 9 }) };
+const moteur = (v) => gzipSync(fs.readFileSync(paquet(`onnxruntime-web/dist/ort-wasm-simd-threaded${v}.wasm`)), { level: 9 });
+const res = { ort: moteur('.asyncify'), ortcpu: moteur('') }; // carte graphique, puis processeur seul
 for (const m of ['sam_enc', 'sam_dec', 'lama', 'migan']) res[m] = gzipSync(lire(`modeles/${m}.pack`), { level: 9 });
 
 let fin = `<script type="text/plain" id="r-travail">${sur(travail)}</script>\n`;

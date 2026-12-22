@@ -18,6 +18,7 @@ function expliquer(e) {
   const m = String(e?.message || e);
   if (m === 'ANNULE') return 'Opération arrêtée. Votre sélection est conservée.';
   if (m.startsWith('CODEC')) return `Ce navigateur ne sait pas lire cette vidéo (format ${m.split(':')[1]}). Ouvrez Disparitor dans une version récente de Chrome, Edge ou Safari, ou convertissez la vidéo en MP4 H.264.`;
+  if (/^LECTURE:|I\/O read|could not be read/i.test(m)) return "Le navigateur n'arrive pas à lire ce fichier. S'il est sur iCloud ou sur un disque externe, copiez-le d'abord sur le Bureau, puis rouvrez-le.";
   if (m === 'SANS_VIDEO') return "Ce fichier ne contient pas d'image vidéo.";
   if (m === 'RIEN') return "Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.";
   if (m === 'ENCODEUR') return 'Ce navigateur ne sait pas enregistrer de vidéo. Essayez avec Chrome ou Edge.';
@@ -44,10 +45,16 @@ async function fournir(nom) {
     W.postMessage({ ressource: nom, octets: u }, [u.buffer]);
   } catch (e) { console.error(e); W.postMessage({ ressource: nom }); }
 }
+/** Lit un fichier ou décode une image pour le fil de calcul, quand le navigateur le lui interdit (WebKit en file://). */
+async function servir({ n, genre, blob, debut, fin }) {
+  try { const r = await (genre === 'image' ? createImageBitmap(blob) : blob.slice(debut, fin).arrayBuffer()); W.postMessage({ service: n, r }, [r]); }
+  catch (e) { W.postMessage({ service: n, erreur: `LECTURE:${e.message || e}` }); }
+}
 function demarrer() {
   const code = URL.createObjectURL(new Blob([$('r-travail').textContent], { type: 'text/javascript' })); W = new Worker(code);
   W.onmessage = ({ data }) => {
     if (data.evt === 'besoin') fournir(data.nom);
+    else if (data.evt === 'service') servir(data);
     else if (data.evt === 'aide') { const perdue = () => W.postMessage({ aidePerdue: true }); try { const A = new Worker(code, { name: 'aide' }); A.onerror = perdue; A.postMessage({ port: data.port }, [data.port]); } catch { perdue(); } }
     else if (data.evt === 'progres') surProgres?.(data);
     else if (data.id) { const a = appels.get(data.id); appels.delete(data.id); data.erreur ? a.ko(new Error(data.erreur)) : a.ok(data.r); }

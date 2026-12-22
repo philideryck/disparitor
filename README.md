@@ -6,7 +6,7 @@ Tout est calculé sur l'appareil : aucun fichier n'est envoyé en ligne.
 ## Utiliser l'application
 
 `Disparitor.html` est un seul fichier autonome (environ 90 Mo, modèles d'IA compris). Un double-clic suffit, même hors ligne.
-Navigateur conseillé : Chrome, Edge ou Safari récent, avec accélération graphique (WebGPU). Sans elle, le calcul se répartit sur deux cœurs du processeur, avec des modèles réduits : comptez une dizaine de secondes pour une photo.
+Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome et Edge, la carte graphique (WebGPU) sert si elle est disponible. Sinon, et toujours dans Safari et DuckDuckGo, le calcul se répartit sur deux cœurs du processeur, avec des modèles réduits : comptez une dizaine de secondes pour une photo.
 
 1. Ouvrir une photo ou une vidéo (bouton, glisser-déposer ou coller).
 2. Cliquer sur l'objet, ou l'encadrer. Le pinceau, la gomme, le cadre et le lasso servent à corriger. Penser à l'ombre.
