@@ -1,0 +1,223 @@
+"""Les calculs tournent dans un programme séparé : s'il tombe (mémoire pleine, fichier abîmé), la fenêtre reste ouverte,
+le travail en cours est conservé et le calcul redémarre tout seul."""
+import multiprocessing as mp
+import os
+import sys
+import threading
+import time
+import traceback
+
+
+def emballer(m):
+    """Masque réduit à son cadre et à un bit par pixel."""
+    import numpy as np
+    from .image import cadre
+    c = None if m is None else cadre(m)
+    if c is None:
+        return None
+    x, y, w, h = c
+    return x, y, w, h, m.shape, np.packbits(m[y:y + h, x:x + w]).tobytes()
+
+
+def deballer(e):
+    import numpy as np
+    if e is None:
+        return None
+    x, y, w, h, forme, d = e
+    m = np.zeros(forme, np.uint8)
+    m[y:y + h, x:x + w] = np.unpackbits(np.frombuffer(d, np.uint8), count=w * h).reshape(h, w)
+    return m
+
+
+# ---------- Côté calcul ----------
+
+class _Moteur:
+    def __init__(self, envoyer, arret):
+        self.envoyer, self.arret = envoyer, arret
+        self.v = self.an = None
+        self._t, self._debut = 0, {}
+
+    def verifier(self):
+        if self.arret.is_set():
+            from .image import Annulation
+            raise Annulation
+
+    def progres(self, etape, part):
+        t = time.monotonic()
+        d = self._debut.setdefault(etape, (t, part))
+        if t - self._t > 0.12 or part >= 1:
+            self._t = t
+            f = part - d[1]
+            self.envoyer("progres", etape, part, (t - d[0]) / f * (1 - part) if f > 0.03 and t - d[0] > 2 else None)
+
+    def prechauffer(self):
+        from . import image, modeles
+        import numpy as np
+        modeles.session("sam_dec", 0)
+        modeles.session("sam_enc", 672)
+        image.peindre(np.zeros((256, 256, 3), np.float32), np.zeros((256, 256), np.uint8), "lama")
+
+    def preparer(self, cle, img, W, H):
+        from . import image
+        image.vue(cle, img, W, H)
+
+    def selectionner(self, cle, img, points, w, h, W, H):
+        from . import image
+        return [(emballer(m), s) for m, s in image.selectionner(cle, img, points, w, h, W, H)]
+
+    def effacer(self, px, masque, marge, qualite):
+        import numpy as np
+        from . import image
+        m = deballer(masque)
+        H, W = px.shape[:2]
+        x, y, w, h = image.cadre(m)
+        s = W / m.shape[1]
+        p = max(400, max(w, h) * s * 0.8) + marge * s  # on ne travaille que sur la partie utile de la photo
+        x0, y0, x1, y1 = max(0, int(x * s - p)), max(0, int(y * s - p)), min(W, int((x + w) * s + p) + 1), min(H, int((y + h) * s + p) + 1)
+        d = image.redim(image.distance(m), W, H)[y0:y1, x0:x1] if m.shape != (H, W) else image.distance(m)[y0:y1, x0:x1]
+        z = px[y0:y1, x0:x1].copy()
+        image.effacer_dans(z, (d <= marge + 0.5).astype(np.uint8), qualite, lambda p: self.progres("effacement", p), self.verifier)
+        return x0, y0, z
+
+    def _video(self, chemin):
+        from . import image, video
+        if self.v is None or self.v.chemin != chemin:
+            image.oublier()
+            self.fermer()
+            self.v = video.Lecteur(chemin)
+
+    def fermer(self):
+        if self.v is not None:
+            self.v.fermer()
+        self.v = self.an = None
+
+    def _passage(self, chemin, a, b):
+        from . import video
+        self._video(chemin)
+        if self.an is None or (self.an.a, self.an.b) != (a, b):
+            self.an = None
+            self.an = video.Passage(self.v, a, b, self.progres, self.verifier)
+        return self.an
+
+    def suivre(self, chemin, a, b, objets):
+        from . import video
+        an, out = self._passage(chemin, a, b), []
+        for k, o in enumerate(objets):
+            o = {"fixe": o["fixe"], "cles": {i: deballer(m) for i, m in o["cles"].items() if m is not None}}
+            out.append([emballer(m) for m in video.suivre(an, o, lambda p, k=k: self.progres("suivi", (k + p) / len(objets)), self.verifier)])
+        return out
+
+    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son):
+        from . import image, video
+        an = self._passage(chemin, a, b)
+        unions = []
+        for k in range(an.n):
+            u = None
+            for p in pistes:
+                m = deballer(p[k])
+                if m is not None:
+                    m = image.redim_masque(m, an.w, an.h)
+                    u = m if u is None else u | m
+            unions.append(u)
+
+        def apercu(i, px):
+            e = 480 / max(px.shape[:2])
+            self.envoyer("apercu", image.redim(px, max(1, round(px.shape[1] * e)), max(1, round(px.shape[0] * e))))
+        return video.rendre(an, unions, sortie, marge * an.w / 1000, ia_seule, qualite, extrait, son, self.progres, self.verifier, apercu)
+
+
+def _boucle(tuyau, arret, journal):
+    if sys.platform == "win32":  # priorité un peu réduite : l'ordinateur reste agréable pendant un long calcul
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+    else:
+        os.nice(5)
+    if journal:
+        import faulthandler
+        f = open(journal, "a", encoding="utf-8", errors="replace")
+        faulthandler.enable(f)
+    verrou = threading.Lock()
+
+    def envoyer(*m):
+        with verrou:
+            try:
+                tuyau.send(m)
+            except (BrokenPipeError, OSError):
+                os._exit(0)  # la fenêtre est fermée
+    moteur = _Moteur(envoyer, arret)
+    while True:
+        try:
+            num, action, args = tuyau.recv()
+        except (EOFError, OSError):
+            return
+        moteur._debut.clear()
+        try:
+            envoyer("fini", num, getattr(moteur, action)(*args))
+        except BaseException as e:
+            from .image import Annulation, Refus
+            if isinstance(e, Annulation):
+                envoyer("annule", num)
+            elif isinstance(e, Refus):
+                envoyer("refus", num, str(e))
+            else:
+                if journal:
+                    traceback.print_exc(file=f)
+                    f.flush()
+                plein = isinstance(e, MemoryError) or any(t in str(e).lower() for t in ("bad_alloc", "failed to allocate", "bad allocation", "out of memory", "insufficient memory"))
+                envoyer("refus", num, "La mémoire est insuffisante. Choisissez un passage plus court ou fermez d'autres applications."
+                        if plein else f"L'opération a échoué : {e or type(e).__name__}")
+
+
+# ---------- Côté fenêtre ----------
+
+class Service:
+    """Lance les calculs et rapporte leurs réponses à `recevoir(genre, ...)`, appelé depuis un fil à part."""
+
+    def __init__(self, recevoir, journal=None):
+        self.recevoir, self.journal, self.num, self.ferme = recevoir, journal, 0, False
+        self.ctx = mp.get_context("spawn")
+        if os.environ.get("DISPARITOR_EXE"):  # application empaquetée : son programme sert aussi au calcul
+            mp.set_executable(os.environ["DISPARITOR_EXE"])
+        self._demarrer()
+
+    def _demarrer(self):
+        self.tuyau, enfant = self.ctx.Pipe()
+        self.arret = self.ctx.Event()
+        self.proc = self.ctx.Process(target=_boucle, args=(enfant, self.arret, self.journal), daemon=True, name="Disparitor-calcul")
+        self.proc.start()
+        enfant.close()
+        threading.Thread(target=self._ecouter, args=(self.tuyau, self.proc), daemon=True).start()
+
+    def _ecouter(self, tuyau, proc):
+        while True:
+            try:
+                m = tuyau.recv()
+            except (EOFError, OSError):
+                break
+            self.recevoir(*m)
+        proc.join(2)
+        if not self.ferme and proc is self.proc:
+            self.recevoir("tombe", proc.exitcode)
+
+    def demander(self, action, *args):
+        self.num += 1
+        try:
+            self.tuyau.send((self.num, action, args))
+        except (BrokenPipeError, OSError):
+            pass  # le fil d'écoute signale la chute
+        return self.num
+
+    def redemarrer(self):
+        self._tuer()
+        self._demarrer()
+
+    def _tuer(self):
+        p, self.proc = self.proc, None
+        if p.is_alive():
+            p.terminate()
+        self.tuyau.close()
+
+    def fermer(self):
+        self.ferme = True
+        self.arret.set()
+        self._tuer()

@@ -3,7 +3,29 @@
 Efface un objet, une personne, un logo ou une date incrustée dans une photo, une vidéo entière ou un passage de vidéo.
 Tout est calculé sur l'appareil : aucun fichier n'est envoyé en ligne.
 
-## Utiliser l'application
+## Application de bureau (version conseillée)
+
+`bureau/` contient l'application pour Mac et Windows, sans navigateur : fenêtre en Python et Qt, calculs en C++ (ONNX Runtime, OpenCV, FFmpeg).
+Les calculs tournent dans un programme séparé : s'il tombe, la fenêtre et la sélection restent en place et il redémarre seul.
+
+- `Disparitor-Mac.zip` : macOS 14 ou plus récent, puces Apple et Intel.
+- `Disparitor-Windows.exe` : installeur pour Windows 10 et 11 (64 bits), sans droits d'administrateur.
+
+```sh
+pip install pyside6-essentials onnxruntime opencv-python-headless av numpy pillow pillow-heif pytest
+cd bureau && python -m disparitor          # lancer depuis les sources (demande modeles/, voir plus bas)
+python -m pytest bureau/tests              # essais
+python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est décrit en tête du fichier
+```
+
+| Fichier de `bureau/disparitor/` | Rôle |
+| --- | --- |
+| `fenetre.py`, `vues.py`, `style.py` | écran, gestes, frise, lecture en fond |
+| `service.py` | programme de calcul séparé, arrêt et reprise |
+| `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture et écriture |
+| `photo.py` | photos : orientation, transparence, profil de couleurs |
+
+## Version pour navigateur
 
 `Disparitor.html` est un seul fichier autonome (environ 90 Mo, modèles d'IA compris). Un double-clic suffit, même hors ligne.
 Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome et Edge, la carte graphique (WebGPU) sert si elle est disponible. Sinon, et toujours dans Safari et DuckDuckGo, le calcul se répartit sur deux cœurs du processeur, avec des modèles réduits : comptez une dizaine de secondes pour une photo.
