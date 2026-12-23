@@ -168,7 +168,25 @@ class Logo:
             return False
         self.p = np.where(self.voile, np.clip(p, 1 - VOILE_MAX, 1.2), 1).astype(np.float32)[..., None]
         self.q = np.where(self.voile[..., None], q, 0).astype(np.float32)
+        if self.voile.any() and not self._voile_fiable(pile):
+            self.opaque, self.voile = self.opaque | self.voile, np.zeros(dedans.shape, bool)
         return True
+
+    def _voile_fiable(self, pile):
+        """Contrôle sur les images étudiées : une fois le voile levé, le logo doit avoir le même grain que son pourtour. Un logo
+        trop opaque, ou trop fin pour la compression de la vidéo, donnerait une bouillie : mieux vaut alors le reboucher."""
+        tout = I.dilater((self.voile | self.opaque).astype(np.uint8), 2)
+        pres = (I.dilater(tout, 8) > 0) & (tout == 0)
+        if not pres.any():
+            return True
+        grains = []
+        for k in range(0, len(pile), max(1, len(pile) // 24)):
+            y = pile[k].astype(np.float32)
+            r = np.where(self.voile[..., None], np.clip((y - self.q) / self.p, 0, 255), y)
+            g = np.abs(r - cv2.GaussianBlur(r, (0, 0), 1.5)).mean(2)
+            grains.append((g[self.voile].mean(), g[pres].mean()))
+        dans, autour = np.median(grains, axis=0)
+        return dans < 3 or dans < 3.5 * max(autour, 0.7)
 
     def _cadres(self):
         """Les deux parties à traiter, chacune réduite à son cadre : le voile à lever, puis ce qui est à reboucher."""
@@ -230,3 +248,17 @@ class Logo:
             f, m = self._trou
             z[f] = np.where(m[..., None], np.clip(np.rint(_combler(z[f].astype(np.float32), m)), 0, 255).astype(np.uint8), z[f])
         return px
+
+
+def etudier(v, masque, a, b, progres=lambda p: None, verifier=lambda: None):
+    """Un Logo par incrustation du masque (un logo en haut, un pictogramme en bas : chacun est étudié dans sa propre zone).
+    Renvoie None si l'une d'elles n'a rien d'une incrustation : l'objet entier est alors effacé comme un objet de la scène."""
+    r = max(3, round(max(masque.shape) * 0.022))
+    n, l = cv2.connectedComponents(cv2.dilate(masque, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))), connectivity=8)
+    logos = []
+    for k in range(1, n):
+        g = Logo(v, masque & (l == k).astype(np.uint8), a, b, lambda p, k=k: progres((k - 1 + p) / (n - 1)), verifier)
+        if g.mode is None:
+            return None
+        logos.append(g)
+    return logos

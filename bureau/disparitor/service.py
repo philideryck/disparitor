@@ -132,10 +132,11 @@ class _Moteur:
                 m = None
                 for e in {id(e): e for e in p if e is not None}.values():
                     m = deballer(e) if m is None else m | image.redim_masque(deballer(e), m.shape[1], m.shape[0])
-                l = m is not None and m.any() and logo.Logo(self.v, m, a, b, lambda x, k=q: self.progres("logo", (k + x) / len(pistes)), self.verifier)
-                if l and l.mode:
-                    logos.append(l)
-                    continue
+                if m is not None and m.any():
+                    l = logo.etudier(self.v, m, a, b, lambda x, k=q: self.progres("logo", (k + x) / len(pistes)), self.verifier)
+                    if l:
+                        logos += l
+                        continue
             mobiles.append(p)  # un objet de la scène, même immobile : son décor se retrouve dans les autres images
         pistes = mobiles
 
