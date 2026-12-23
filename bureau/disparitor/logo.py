@@ -187,6 +187,8 @@ class Logo:
         else:
             self._voile = None
         trou = I.dilater(self.opaque.astype(np.uint8), 1.5)
+        if self.voile.any():  # le liseré presque opaque qui borde une partie pleine est rebouché avec elle
+            trou |= (self.voile & (self.p[..., 0] < 0.5) & (I.dilater(self.opaque.astype(np.uint8), 3.5) > 0)).astype(np.uint8)
         f = cadre(trou, 12)
         self._trou = f and (f, trou[f] > 0)
         self._etat = None
