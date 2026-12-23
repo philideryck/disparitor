@@ -143,6 +143,60 @@ def test_effacement_photo(fenetre, tmp_path):
     assert not w.enregistrer_sous(tmp_path / "x.png", "png")  # jamais par-dessus l'original
 
 
+def test_gomme(fenetre, clip, tmp_path):
+    """La gomme ne fait que retoucher une zone désignée : passée ailleurs, elle ne retient rien et le dit."""
+    w = fenetre
+    ouvrir_clip(w, clip)
+    w._regler("taille", 30)
+    w.choisir_outil("gomme")
+    assert "Rien à gommer" in w.l_aide.text()
+    tracer(w, 40, 100, 120, 140)  # rien n'est désigné : l'objet ne passe pas pour désigné
+    assert not w.objet.cles and not w.hist and len(w.messages) == 1 and not w.b_effacer.isEnabled()
+    w.choisir_outil("pinceau")
+    tracer(w, 400, 300, 450, 300)  # trait hors de l'image : rien non plus
+    assert not w.objet.cles and not w.hist
+    for y in (100, 115, 130):
+        tracer(w, 100, y, 150, y)
+    plein, h = int(w.objet.cles[0].sum()), len(w.hist)
+    w.choisir_outil("gomme")
+    assert not w.l_aide.text()
+    tracer(w, 250, 30, 300, 40)  # à côté de la zone : rien ne change, rien à annuler
+    assert len(w.hist) == h and len(w.messages) == 1
+    tracer(w, 100, 100, 150, 100)
+    assert 0 < w.objet.cles[0].sum() < plein and len(w.hist) == h + 1 and w.b_effacer.isEnabled()
+    w._regler("taille", 150)
+    tracer(w, 80, 115, 170, 115)  # tout est gommé : l'image n'est plus désignée
+    assert not w.objet.cles and not w.b_effacer.isEnabled() and "Rien à gommer" in w.l_aide.text()
+    w.annuler()
+    assert 0 < w.objet.cles[0].sum() < plein and not w.l_aide.text()
+    w.aller(6)  # d'une image à l'autre, l'aide dit s'il y a de quoi gommer
+    attendre(lambda: w.i_vue == 6)
+    assert "Rien à gommer" in w.l_aide.text()
+    w._mouvement("fixe")  # objet fixe : gommé en entier plus loin, il y est noté absent
+    w.aller(9)
+    attendre(lambda: w.i_vue == 9)
+    assert not w.l_aide.text()
+    tracer(w, 80, 115, 170, 115)
+    assert set(w.objet.cles) == {0, 9} and not w.objet.cles[9].any() and w.b_effacer.isEnabled()
+    w.aller(0)
+    attendre(lambda: w.i_vue == 0)
+    tracer(w, 80, 115, 170, 115)  # plus rien nulle part : aucune image vide ne traîne
+    assert not w.objet.cles and not w.b_effacer.isEnabled()
+    w.annuler()
+    assert set(w.objet.cles) == {0, 9} and w.objet.cles[0].any()
+    w.refaire()
+    assert not w.objet.cles
+    Image.fromarray(image_video(5)).save(tmp_path / "x.png")  # sur une photo
+    w.ouvrir(tmp_path / "x.png")
+    tracer(w, 66, 86, 114, 154)
+    assert w.type == "image" and not w.objet.cles and not w.hist
+    w.choisir_outil("pinceau")
+    tracer(w, 66, 100, 114, 100)
+    w.choisir_outil("gomme")
+    tracer(w, 66, 100, 114, 100)
+    assert not w.objet.cles and len(w.hist) == 2
+
+
 def test_video_entiere_et_passage(fenetre, clip, tmp_path):
     w = fenetre
     ouvrir_clip(w, clip)

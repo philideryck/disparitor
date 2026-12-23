@@ -26,7 +26,8 @@ VIDEOS = "mp4 mov m4v mkv webm avi mts m2ts ts wmv mpg mpeg 3gp flv".split()
 OUTILS = [("clic", "Clic", "S", "Clic : l'objet sous la souris est reconnu"), ("pinceau", "Pinceau", "B", "Pinceau : peindre la zone à effacer"),
           ("gomme", "Gomme", "E", "Gomme : retirer une partie de la sélection"), ("rect", "Cadre", "R", "Cadre : tout effacer dans un rectangle. Dans une vidéo, un titre ou une étiquette encadrés sont reconnus tout seuls"),
           ("lasso", "Lasso", "L", "Lasso : entourer à main levée"), ("main", "Déplacer", "H", "Déplacer la vue")]
-AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer", "gomme": "La gomme corrige une sélection existante",
+AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer",
+         "gomme": "Rien à gommer ici : désignez d'abord l'objet avec Clic, Pinceau, Cadre ou Lasso",
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
 ETAPES = {"lecture": "Lecture du passage", "suivi": "Suivi de l'objet", "camera": "Analyse du mouvement de la caméra", "fond": "Reconstruction du décor",
           "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor", "retour": "Suivi de l'objet vers le début du passage",
@@ -915,6 +916,8 @@ class Fenetre(QMainWindow):
         self._barre_temps(True)
         self.refaire_calques()
         if not self.lecture:
+            if self.p["outil"] == "gomme":
+                self._aider(None)  # d'une image à l'autre, il y a ou non de quoi gommer
             self.anticipe.start()
 
     def _barre_temps(self, suivre=False):
@@ -1046,7 +1049,19 @@ class Fenetre(QMainWindow):
     def _peint(self, m, fini):
         if fini:
             o, i = self.objet, self.i
-            if self.type != "video" or self.p["outil"] not in ("rect", "lasso") or self.cherche or self.occupe or m is None:
+            if m is None:
+                return self.refaire_calques()
+            if self.p["outil"] in ("pinceau", "gomme"):
+                vu = self.masque_de(o, i)
+                if not m.any() if vu is None else np.array_equal(m, vu):  # le trait n'a rien changé : rien à retenir ni à annuler
+                    self.refaire_calques()
+                    if self.p["outil"] == "gomme" and not m.any():
+                        self.annoncer("Il n'y a rien à gommer sur cette image : la gomme ne fait que retoucher la zone colorée. "
+                                      "Désignez d'abord ce qu'il faut effacer.", 12000,
+                                      ("Prendre le pinceau", lambda: self.choisir_outil("pinceau")))
+                    return
+                return self._retoucher(m.copy())
+            if self.type != "video" or self.p["outil"] not in ("rect", "lasso") or self.cherche or self.occupe:
                 return self.poser(m.copy())
             # un cadre ou un lasso sur une vidéo : s'il entoure un texte ou une étiquette incrustés, ils sont reconnus
             import cv2
@@ -1064,6 +1079,23 @@ class Fenetre(QMainWindow):
         o = self.objet
         if m is not None:
             self.toile.calques = [teinter(x, y.couleur) for y in self.objets if (x := m if y is o else self.masque_de(y, self.i)) is not None and x.any()]
+
+    def _retoucher(self, m):
+        """Pose une sélection retouchée à la main (gomme, pinceau, clic sur une zone déjà choisie). Entièrement retirée de l'image,
+        elle n'y est plus désignée ; elle n'y reste, vide, que si l'objet est connu par ailleurs (suivi, objet fixe désigné sur une
+        autre image) : elle dit alors « il n'est pas là »."""
+        o, i = self.objet, self.i
+        if m.any():
+            return self.poser(m)
+        ailleurs = any(x.any() for k, x in o.cles.items() if k != i)
+        if ailleurs and self.type == "video" and (o.piste or o.fixe):
+            return self.poser(m)
+        if ailleurs or not set(o.cles) - {i}:
+            return self.poser(None)
+        # il ne restait d'autre que des images vides : l'objet n'est plus désigné nulle part
+        self._pousser(("cles", o.id, i, dict(o.cles), {}))
+        o.cles = {}
+        self._appliquer(o, i, None)
 
     def poser(self, m, avant=...):
         o = self.objet
@@ -1096,13 +1128,16 @@ class Fenetre(QMainWindow):
         e = de.pop()
         vers.append(e)
         self.f_tailles.hide()
-        if e[0] == "sel":
+        if e[0] in ("sel", "cles"):
             _, ido, i, x, y = e
             o = next((o for o in self.objets if o.id == ido), None)
             if o:
                 self.actif = self.objets.index(o)
                 if i != self.i:
                     self.aller(i)
+                if e[0] == "cles":  # toutes les images de l'objet d'un coup
+                    o.cles = dict(x if avant else y)
+                    x = y = o.cles.get(i)
                 self._appliquer(o, i, x if avant else y)
         else:
             _, x, y, a, b, m = e
@@ -1184,7 +1219,7 @@ class Fenetre(QMainWindow):
             _, l = cv2.connectedComponents(m, connectivity=4)
             n = (m & (l != l[v, u])).astype(np.uint8)
             self.f_tailles.hide()
-            return self.poser(n if n.any() or self.type == "video" and self.objet.piste else None)
+            return self._retoucher(n)
         for l in self.logos:  # un logo incrusté se prend en entier : le contour automatique n'y verrait que le décor derrière lui
             if l[v, u]:
                 if self.objet.cles and not self.objet.fixe:
@@ -1514,7 +1549,7 @@ class Fenetre(QMainWindow):
             l = QHBoxLayout(f)
             l.setContentsMargins(0, 0, 0, 0)
             l.setSpacing(2)
-            n = len(o.cles)
+            n = sum(bool(m.any()) for m in o.cles.values())
             etat = "à désigner" if not n else "texte incrusté" if self.incruste(o) else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
             b = QPushButton(f"{o.nom}, {etat}", objectName="objet", checkable=True, checked=k == self.actif)
             p = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
@@ -1538,10 +1573,11 @@ class Fenetre(QMainWindow):
         if self.cherche:
             t = "J'examine la zone : texte incrusté ou objet de la scène ?" if self.examen else "Je cherche les contours…"
         elif not (self.resultat or self.occupe or self.lecture):
-            if not self.objet.cles and not (self.type == "image" and self.modifie):
+            if self.p["outil"] == "gomme":  # la gomme ne sert que là où une zone est colorée
+                m = self.masque_de(self.objet, self.i)
+                t = "" if m is not None and m.any() else AIDES["gomme"]
+            elif not self.objet.cles and not (self.type == "image" and self.modifie):
                 t = "Cliquez sur l'objet ou le logo à effacer, ou encadrez-le" if self.logos and self.p["outil"] == "clic" else AIDES[self.p["outil"]]
-            elif self.p["outil"] == "gomme" and not self.objet.cles:
-                t = AIDES["gomme"]
         self.l_aide.setText(t)
         self.l_aide.setVisible(bool(t))
         if self.cherche:
