@@ -23,6 +23,8 @@ ICONES = {
     "avant": '<path d="m15 5-7 7 7 7"/>',
     "apres": '<path d="m9 5 7 7-7 7"/>',
     "croix": '<path d="m6 6 12 12M18 6 6 18"/>',
+    "cadrer": '<path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+    "etendre": '<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "moins": '<path d="M5 12h14"/>',
 }

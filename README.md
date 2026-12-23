@@ -32,10 +32,10 @@ Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome 
 
 1. Ouvrir une photo ou une vidéo (bouton, glisser-déposer ou coller).
 2. Cliquer sur l'objet, ou l'encadrer. Le pinceau, la gomme, le cadre et le lasso servent à corriger. Penser à l'ombre.
-3. Pour une vidéo : régler le passage avec les poignées rouges, dire si l'objet bouge ou reste fixe à l'écran, puis « Vérifier le suivi ». Si la zone décroche sur une image, la corriger et relancer.
+3. Pour une vidéo : régler le passage avec « Début ici » et « Fin ici » ou avec les poignées rouges (la molette zoome dans la barre de temps), dire si l'objet bouge ou reste fixe à l'écran, puis « Vérifier le suivi ». Si la zone décroche sur une image, la corriger et relancer.
 4. « Effacer », comparer avant et après, télécharger.
 
-Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
+Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
 
 ## Fabriquer le fichier
 
@@ -62,7 +62,7 @@ Pour une vidéo, le décor caché est repris sur les autres images où il est vi
 
 ## Limites
 
-- Le passage traité compte au plus 1 500 images à la fois (50 s à 30 images par seconde).
+- Un passage n'a pas de longueur maximale : au-delà de 1 500 images, il est analysé par morceaux de 1 500 images, coupés de préférence sur un changement de plan. Le temps de calcul grandit avec la longueur.
 - Un objet qui passe derrière un autre ou dans une foule demande souvent une correction du suivi.
 - Un décor très proche de la caméra ou qui change sans arrêt se raccorde moins bien.
 

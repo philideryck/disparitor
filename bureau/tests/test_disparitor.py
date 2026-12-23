@@ -196,3 +196,154 @@ def test_fichier_illisible(tmp_path):
     m = q.get(timeout=60)
     s.fermer()
     assert m[0] == "refus" and "ne s'ouvre pas" in m[2]
+
+
+# ---------- Passage : bornes, barre de temps, longs passages traités par morceaux ----------
+
+N2 = 64
+
+
+MOTIF = np.kron(np.random.default_rng(3).integers(0, 2, (12, 8, 1)), np.ones((5, 5, 1))) * (60, 30, 30) + (180, 30, 20)
+
+
+def image_longue(k):
+    """Un carré rouge à motif (le suivi s'appuie sur ses détails) qui traverse le décor."""
+    a = decor()
+    a[90:150, 30 + 3 * k:70 + 3 * k] = MOTIF
+    return a
+
+
+@pytest.fixture(scope="session")
+def clip_long(tmp_path_factory):
+    f = str(tmp_path_factory.mktemp("video") / "long.mp4")
+    c = av.open(f, "w")
+    s = c.add_stream("libx264", rate=24)
+    s.width, s.height, s.pix_fmt, s.options = W, H, "yuv420p", {"crf": "12"}
+    for k in range(N2):
+        c.mux(s.encode(av.VideoFrame.from_ndarray(image_longue(k), format="rgb24")))
+    c.mux(s.encode())
+    c.close()
+    return f
+
+
+@pytest.fixture
+def morceaux(monkeypatch):
+    """Des morceaux de 16 images, dans la fenêtre comme dans le programme de calcul."""
+    monkeypatch.setenv("DISPARITOR_MORCEAU", "16")
+    monkeypatch.setattr(V, "MAX_IMAGES", 16)
+    monkeypatch.setattr("disparitor.fenetre.MAX_IMAGES", 16)
+
+
+def carre(k):
+    m = np.zeros((H, W), np.uint8)
+    m[90:150, 30 + 3 * k:70 + 3 * k] = 1
+    return m
+
+
+def test_bornes_du_passage(fenetre, clip):
+    w = fenetre
+    ouvrir_clip(w, clip)
+    assert (w.a, w.b) == (0, N - 1)
+    w.borner("a", 4)
+    w.borner("b", 13)
+    assert (w.a, w.b) == (4, 13) and not w.messages
+    w.borner("a", 20)  # début placé après la fin : le passage repart de là, sans se réduire à une image
+    assert (w.a, w.b) == (20, N - 1) and len(w.messages) == 1
+    w.borner("b", 6)   # fin placée avant le début
+    assert (w.a, w.b) == (3, 6) and len(w.messages) == 2
+    w.borner("b", N + 50)
+    assert (w.a, w.b) == (3, N - 1)
+    w._borner_glisse("a", N + 5)  # une poignée glissée bute sur l'autre
+    assert (w.a, w.b) == (N - 1, N - 1)
+    assert w.l_passage.text() == "De 0:01,0 à 0:01,0 (1 image)"
+
+
+def test_barre_de_temps_zoom(fenetre, clip_long):
+    w = fenetre
+    ouvrir_clip(w, clip_long)
+    f = w.frise
+    assert not f.zoomee and (f.debut, f.n) == (0, N2)
+    w.borner("a", 30)
+    w.borner("b", 33)   # passage trop étroit pour être réglé : la barre zoome dessus
+    assert f.zoomee and f.debut <= 30 and f.debut + f.n > 33 and f.height() == 74 + f.CARTE
+    assert f._x(33) - f._x(30) > 40
+    w.aller(60)         # la vue suit la tête de lecture
+    assert f.debut <= 60 < f.debut + f.n
+    vue = f.debut, f.n
+    f.zoomer(2)
+    assert f.n > vue[1]
+    f.tout_voir()
+    assert not f.zoomee and f.height() == 74
+    QTest.mouseClick(f, Qt.LeftButton, Qt.NoModifier, QPoint(round(f._x(10)), 40))
+    attendre(lambda: w.i_vue == 10)
+    QTest.keyClick(w, Qt.Key_O, Qt.ShiftModifier)
+    attendre(lambda: w.i == 33)
+    attendre(lambda: w.vig is not None and all(im is not None for im in f.images))
+
+
+def _ouvrir(v, vus):
+    def ouvrir(a, b, progres, exact):
+        an = V.Passage(v, a, b, lambda e, p: None, lambda: None) if exact else V.morceau(v, a, b, lambda e, p: None, lambda: None)
+        vus.append((an.a, an.b))
+        return an
+    return ouvrir
+
+
+def test_long_passage_par_morceaux(clip_long, tmp_path, monkeypatch):
+    v = V.Lecteur(clip_long)
+    a, b = 2, 61
+    objets = [{"fixe": False, "cles": {40: carre(40)}}]
+    rien = lambda *x: None  # noqa: E731
+    un = V.suivre_tout(v, a, b, objets, _ouvrir(v, []), rien, rien)[0]
+    monkeypatch.setattr(V, "MAX_IMAGES", 16)
+    vus = []
+    plusieurs = V.suivre_tout(v, a, b, objets, _ouvrir(v, vus), rien, rien)[0]
+    assert len(vus) >= 5 and vus[0][0] == a and max(f for _, f in vus) == b
+    assert all(f - d < 16 for d, f in vus)
+    for k in range(a, b + 1):  # le suivi traverse les morceaux, vers la fin comme vers le début
+        m = plusieurs[k - a]
+        assert m is not None, k
+        vrai = I.redim_masque(carre(k), m.shape[1], m.shape[0])
+        assert I.iou(m, vrai) > 0.7, (k, I.iou(m, vrai))
+        assert I.iou(m, I.redim_masque(un[k - a], m.shape[1], m.shape[0])) > 0.7, k
+    sortie, vus = str(tmp_path / "long.mp4"), []
+    etapes = []
+    V.rendre(v, a, b, _ouvrir(v, vus), lambda an: [I.redim_masque(plusieurs[k], an.w, an.h) for k in range(an.a - a, an.b - a + 1)],
+             sortie, 11, False, "rapide", True, False, lambda e, p: etapes.append((e, p)), lambda: None)
+    assert [d for d, _ in vus] == sorted(d for d, _ in vus) and vus[0][0] == a and vus[-1][1] == b
+    assert all(vus[k][1] + 1 == vus[k + 1][0] for k in range(len(vus) - 1))
+    assert {e for e, _ in etapes} == {"rendu"} and [p for _, p in etapes] == sorted(p for _, p in etapes) and etapes[-1][1] == 1
+    r = V.Lecteur(sortie)
+    assert len(r) == b - a + 1
+    for k in range(a, b + 1):
+        x = 30 + 3 * k
+        assert np.abs(r.image(k - a)[95:145, x + 5:x + 35].astype(int) - decor()[95:145, x + 5:x + 35]).mean() < 16, k
+    r.fermer()
+    v.fermer()
+
+
+def test_long_passage_dans_la_fenetre(morceaux, fenetre, clip_long, tmp_path):
+    w = fenetre
+    ouvrir_clip(w, clip_long)
+    assert (w.a, w.b) == (0, 15)
+    w.aller(20)
+    attendre(lambda: w.i_vue == 20)
+    w.cliquer(110, 120)
+    attendre(lambda: not w.cherche)
+    w.borner("a", 5)
+    w.borner("b", 58)
+    assert (w.a, w.b) == (5, 58)
+    w.p["sortie"] = "passage"
+    w.messages.clear()
+    w.effacer()
+    attendre(lambda: w.resultat or w.messages, 180)
+    assert w.resultat, w.messages
+    f = tmp_path / "long.mp4"
+    assert w.enregistrer_sous(f, "mp4")
+    v = V.Lecteur(f)
+    assert len(v) == 54
+    for k in (5, 20, 21, 36, 37, 58):
+        x = 30 + 3 * k
+        assert np.abs(v.image(k - 5)[95:145, x + 5:x + 35].astype(int) - decor()[95:145, x + 5:x + 35]).mean() < 16, k
+    v.fermer()
+    w.enregistre = True

@@ -12,7 +12,7 @@ import numpy as np
 from . import image as I
 from .image import Refus
 
-MAX_IMAGES = 1500  # longueur maximale d'un passage à traiter
+MAX_IMAGES = int(os.environ.get("DISPARITOR_MORCEAU", 1500))  # images analysées d'un seul tenant : un passage plus long est traité par morceaux
 UN = np.eye(3)
 
 
@@ -177,8 +177,7 @@ class Passage:
 
     def __init__(self, v, a, b, progres, verifier):
         self.v, self.a, self.b, self.n = v, a, b, b - a + 1
-        e = min(1, (480 if self.n > 600 else 640) / max(v.w, v.h))
-        self.w, self.h = max(2, round(v.w * e)), max(2, round(v.h * e))
+        self.w, self.h = reduit(v, self.n)
         self.gris, self.jpeg, self.plan, self.dist, self._pts = [], [], [0], None, {}
         for i, img in v.images(a, b, 1024):
             verifier()
@@ -191,6 +190,30 @@ class Passage:
 
     def image(self, k):
         return cv2.imdecode(self.jpeg[k], cv2.IMREAD_COLOR)[..., ::-1]
+
+    def raccourcir(self, n):
+        """Ne garde que les n premières images."""
+        self.b, self.n = self.a + n - 1, n
+        del self.gris[n:], self.jpeg[n:], self.plan[n:]
+
+
+def reduit(v, n):
+    """Taille des images d'analyse d'un passage de n images."""
+    e = min(1, (480 if n > 600 else 640) / max(v.w, v.h))
+    return max(2, round(v.w * e)), max(2, round(v.h * e))
+
+
+def morceau(v, a, b, progres, verifier):
+    """Le passage a..b s'il tient en mémoire. Sinon son début, coupé de préférence sur un changement de plan."""
+    if b - a < MAX_IMAGES:
+        return Passage(v, a, b, progres, verifier)
+    an = Passage(v, a, a + MAX_IMAGES - 1, progres, verifier)
+    k = next((k for k in range(an.n - 1, an.n // 2, -1) if an.plan[k] != an.plan[k - 1]), None)
+    if k is None and b - a + 1 < 1.5 * MAX_IMAGES:
+        k = (b - a + 2) // 2  # pas de dernier morceau minuscule
+    if k is not None:
+        an.raccourcir(k)
+    return an
 
 
 # ---------- Suivi ----------
@@ -320,7 +343,8 @@ def suivre(an, objet, progres, verifier):
             fait += 1
             progres(min(1, fait / n))
 
-    parcourir(*cles[0], 0)
+    if objet.get("retour", True):  # avant la première désignation, on remonte jusqu'au début
+        parcourir(*cles[0], 0)
     for i, (k, m) in enumerate(cles):
         parcourir(k, m, cles[i + 1][0] - 1 if i + 1 < len(cles) else n - 1)
     # Un contour raté sur une image est rattrapé par ses voisines.
@@ -330,6 +354,65 @@ def suivre(an, objet, progres, verifier):
         if k not in fixes and res[k] is not None and res[k - 1] is not None and res[k + 1] is not None:
             lisse[k] = res[k] | (res[k - 1] & res[k + 1])
     return lisse
+
+
+def suivre_tout(v, a, b, objets, ouvrir, progres, verifier, ranger=lambda m: m):
+    """Suit les objets de l'image a à l'image b, morceau par morceau. Renvoie, par objet, un masque (ou None) par image,
+    passé par ranger() pour tenir en mémoire.
+    ouvrir(a, b, progres, exact) donne le morceau qui commence en a ; progres(part) va de 0 à 1."""
+    N = b - a + 1
+    res = [[None] * N for _ in objets]
+    mobiles = []
+    for q, o in enumerate(objets):
+        cles = sorted((i, m) for i, m in o["cles"].items() if a <= i <= b)
+        if not cles:
+            continue
+        if not o["fixe"]:
+            mobiles.append(q)
+            continue
+        w, h = reduit(v, min(N, MAX_IMAGES))
+        cles = [(i, I.redim_masque(m, w, h)) for i, m in cles]
+        for i in range(a, b + 1):
+            res[q][i - a] = ranger(next((m for j, m in reversed(cles) if j <= i), cles[0][1]))
+    if not mobiles:
+        return res
+    nb = len(mobiles)
+    if N <= MAX_IMAGES:  # cas courant : tout le passage d'un seul tenant
+        an = ouvrir(a, b, lambda p: progres("lecture", p), False)
+        for r, q in enumerate(mobiles):
+            res[q] = [ranger(m) for m in suivre(an, objets[q], lambda p, r=r: progres("suivi", (r + p) / nb), verifier)]
+        return res
+    premier = {q: min(i for i in objets[q]["cles"] if a <= i <= b) for q in mobiles}
+    bornes, s, bords = [], a, {q: {} for q in mobiles}  # bords : masques des images communes à deux morceaux
+    while True:  # vers la fin : chaque morceau repart de la dernière image du précédent
+        base = (s - a) / N
+        an = ouvrir(s, b, lambda p: progres("suivi", base + 0.3 * p * min(MAX_IMAGES, b - s + 1) / N), False)
+        bornes.append((an.a, an.b))
+        for r, q in enumerate(mobiles):
+            cles = {i: m for i, m in objets[q]["cles"].items() if an.a <= i <= an.b}
+            if s not in cles and bords[q].get(s) is not None:
+                cles[s] = bords[q][s]
+            if cles:
+                l = suivre(an, {"fixe": False, "cles": cles, "retour": min(cles) == premier[q]}, lambda p, r=r: progres("suivi", base + (0.3 + 0.7 * (r + p) / nb) * an.n / N), verifier)
+                bords[q][an.a], bords[q][an.b] = l[0], l[-1]
+                res[q][an.a - a:an.b - a + 1] = [ranger(m) for m in l]
+        if an.b >= b:
+            break
+        s = an.b
+    # vers le début, pour un objet désigné plus loin que le premier morceau
+    faire = [(t, [q for q in mobiles if premier[q] > bornes[t][1]]) for t in range(len(bornes) - 2, -1, -1)]
+    faire = [(t, l) for t, l in faire if l]
+    for u, (t, l) in enumerate(faire):
+        t0, t1 = bornes[t]
+        l = [q for q in l if bords[q].get(t1) is not None]
+        if not l:
+            continue
+        an = ouvrir(t0, t1, lambda p: progres("retour", (u + 0.3 * p) / len(faire)), True)
+        for r, q in enumerate(l):
+            m = suivre(an, {"fixe": False, "cles": {t1: bords[q][t1]}}, lambda p, r=r: progres("retour", (u + 0.3 + 0.7 * (r + p) / len(l)) / len(faire)), verifier)
+            bords[q][t0] = m[0]
+            res[q][t0 - a:t1 - a + 1] = [ranger(x) for x in m]
+    return res
 
 
 # ---------- Caméra ----------
@@ -716,25 +799,41 @@ class Ecrivain:
         self.c = self.sc = None
 
 
-def rendre(an, unions, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None):
-    """Efface les zones et enregistre la vidéo dans `sortie`. Renvoie {son_perdu}."""
-    if not any(u is not None and u.any() for u in unions):
-        raise Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
-    v = an.v
-    e = Effaceur(an, unions, marge, ia_seule, qualite, progres, verifier)
-    debut, fin = (an.a, an.b) if extrait else (0, len(v) - 1)
+def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None):
+    """Efface les zones du passage a..b et enregistre la vidéo dans `sortie`. Renvoie {son_perdu}.
+    ouvrir(a, b, progres, exact) donne le morceau qui commence en a ; unions_de(morceau) ses masques (None : rien à effacer) ;
+    marge en millièmes de la largeur."""
+    debut, fin = (a, b) if extrait else (0, len(v) - 1)
+    N, long = fin - debut + 1, b - a + 1 > MAX_IMAGES
+    total, analyse = N + (b - a + 1), 0  # un passage long avance sur une seule barre : analyse et écriture confondues
     provisoire = f"{sortie}.partiel"
-    out, lecteur = None, Lecteur(v.chemin)
+    out, lecteur, an, e = None, Lecteur(v.chemin), None, None
     try:
         out = Ecrivain(provisoire, v, debut, fin, son)
         for i, px in lecteur.images(debut, fin):
             verifier()
-            if an.a <= i <= an.b and unions[i - an.a] is not None:
-                px = e.effacer(i - an.a, px.copy())
-                if (i - an.a) % 12 == 0:
-                    apercu(i, px)
+            if a <= i <= b:
+                if an is None or i > an.b:
+                    an = e = None  # libère le morceau précédent avant de lire le suivant
+                    ecrit, reste = i - debut, min(MAX_IMAGES, b - i + 1)
+
+                    def avance(etape, p, poids=dict(lecture=(0, 0.4), camera=(0.4, 0.2), fond=(0.6, 0.4))):
+                        if long:
+                            d, l = poids[etape]
+                            progres("rendu", (ecrit + analyse + (d + l * p) * reste) / total)
+                        else:
+                            progres(etape, p)
+                    an = ouvrir(i, b, lambda p: avance("lecture", p), False)
+                    unions = unions_de(an)
+                    if any(u is not None and u.any() for u in unions):
+                        e = Effaceur(an, unions, marge * an.w / 1000, ia_seule, qualite, avance, verifier)
+                    analyse += an.n
+                if e is not None and e.unions[i - an.a] is not None:
+                    px = e.effacer(i - an.a, px.copy())
+                    if (i - an.a) % 12 == 0:
+                        apercu(i, px)
             out.ajouter(i, px)
-            progres("ecriture", (i - debut + 1) / (fin - debut + 1))
+            progres("rendu", (i - debut + 1 + analyse) / total) if long else progres("ecriture", (i - debut + 1) / N)
         out.finir()
         os.replace(provisoire, sortie)
         return {"son_perdu": out.son_perdu}

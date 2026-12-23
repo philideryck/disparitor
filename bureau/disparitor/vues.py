@@ -437,20 +437,74 @@ class Demo(QWidget):
 # ---------- Frise ----------
 
 class Frise(QWidget):
+    """Barre de temps. Elle montre toute la vidéo ou, zoomée, une partie : une petite carte donne alors la vue d'ensemble."""
     deplacee = Signal(int)
     bornee = Signal(str, int)
+    vue = Signal()            # la partie montrée a changé : vignettes à refaire
+
+    M, CARTE = 12, 16
 
     def __init__(self):
         super().__init__()
         self.setFixedHeight(74)
         self.setCursor(Qt.PointingHandCursor)
-        self.setAccessibleName("Frise de la vidéo")
-        self.n = 1
+        self.setAccessibleName("Barre de temps de la vidéo")
+        self.t0, self.tn = 0, 1          # toute l'étendue
+        self.debut, self.n = 0, 1        # la partie montrée
         self.i = self.a = self.b = 0
-        self.debut = 0
         self.images, self.reperes, self.editable, self.prise = [], [], True, None
 
-    M = 12
+    # ----- étendue et zoom -----
+
+    @property
+    def zoomee(self):
+        return self.n < self.tn
+
+    @property
+    def dy(self):
+        return self.CARTE if self.zoomee else 0
+
+    def etendre(self, t0, tn):
+        """Fixe l'étendue totale ; un changement d'étendue remet la vue entière."""
+        if (t0, tn) != (self.t0, self.tn):
+            self.t0, self.tn = t0, tn
+            self.cadrer(t0, tn)
+
+    def cadrer(self, debut, n):
+        n = max(min(self.tn, 12), min(self.tn, round(n)))
+        debut = max(self.t0, min(self.t0 + self.tn - n, round(debut)))
+        if (debut, n) != (self.debut, self.n):
+            self.debut, self.n = debut, n
+            self.setFixedHeight(74 + self.dy)
+            self.vue.emit()
+        self.update()
+
+    def cadrer_passage(self):
+        """Le passage occupe la moitié de la barre."""
+        l = self.b - self.a + 1
+        self.cadrer(self.a - l / 2, 2 * l)
+
+    def tout_voir(self):
+        self.cadrer(self.t0, self.tn)
+
+    def zoomer(self, f, x=None):
+        """f < 1 rapproche. Le point sous la souris (ou la tête de lecture) reste en place."""
+        if x is None:
+            x = self._x(self.i) if self.debut <= self.i < self.debut + self.n else self.width() / 2
+        p = max(0.0, min(1.0, (x - self.M) / max(1, self.width() - 2 * self.M)))
+        pivot = self.debut + p * (self.n - 1)
+        n = max(12, min(self.tn, self.n * f))
+        self.cadrer(pivot - p * (n - 1), n)
+
+    def montrer(self, i):
+        """Fait défiler la vue pour que l'image i y soit."""
+        if self.zoomee and not self.prise and not self.debut <= i < self.debut + self.n:
+            self.cadrer(i - self.n * (0.1 if i >= self.debut else 0.9), self.n)
+
+    def passage_etroit(self):
+        return self._x(self.b) - self._x(self.a) < max(60, 0.12 * self.width()) or self.a < self.debut or self.b >= self.debut + self.n
+
+    # ----- souris -----
 
     def _x(self, i):
         return self.M + (self.width() - 2 * self.M) * (i - self.debut) / max(1, self.n - 1)
@@ -458,10 +512,18 @@ class Frise(QWidget):
     def _i(self, x):
         return self.debut + max(0, min(self.n - 1, round((x - self.M) / max(1, self.width() - 2 * self.M) * (self.n - 1))))
 
+    def _xc(self, i):
+        return self.M + (self.width() - 2 * self.M) * (i - self.t0) / max(1, self.tn - 1)
+
+    def _ic(self, x):
+        return self.t0 + max(0, min(self.tn - 1, round((x - self.M) / max(1, self.width() - 2 * self.M) * (self.tn - 1))))
+
     def mousePressEvent(self, e):
         x = e.position().x()
         self.prise = "tete"
-        if self.editable:
+        if self.zoomee and e.position().y() < self.CARTE:
+            self.prise = "carte"
+        elif self.editable:
             da, db = abs(x - self._x(self.a) + 5), abs(x - self._x(self.b) - 5)
             if min(da, db) < 11:
                 self.prise = "a" if da < db or (da == db and x < self._x(self.a)) else "b"
@@ -475,12 +537,33 @@ class Frise(QWidget):
         self.prise = None
 
     def _bouger(self, x):
-        self.deplacee.emit(self._i(x)) if self.prise == "tete" else self.bornee.emit(self.prise, self._i(x))
+        if self.prise == "carte":
+            i = self._ic(x)
+            self.cadrer(i - self.n / 2, self.n)
+            self.deplacee.emit(i)
+        elif self.prise == "tete":
+            self.deplacee.emit(self._i(x))
+        else:
+            self.bornee.emit(self.prise, self._i(x))
+
+    def wheelEvent(self, e):
+        d = e.angleDelta()
+        if abs(d.x()) > abs(d.y()) or e.modifiers() & Qt.ShiftModifier:  # glissement de côté : on fait défiler
+            if self.zoomee:
+                self.cadrer(self.debut - (d.x() or d.y()) / 120 * self.n * 0.1, self.n)
+        elif d.y():
+            self.zoomer(0.8 ** (d.y() / 120), e.position().x())
+        e.accept()
+
+    # ----- dessin -----
 
     def paintEvent(self, _):
         q = QPainter(self)
         q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        r = QRectF(self.M, 10, self.width() - 2 * self.M, 54)
+        dy = self.dy
+        if dy:
+            self._carte(q)
+        r = QRectF(self.M, 10 + dy, self.width() - 2 * self.M, 54)
         p = QPainterPath()
         p.addRoundedRect(r, 7, 7)
         q.save()
@@ -494,28 +577,49 @@ class Frise(QWidget):
                     e = max(c.width() / im.width(), c.height() / im.height())
                     s = QRectF((im.width() - c.width() / e) / 2, (im.height() - c.height() / e) / 2, c.width() / e, c.height() / e)
                     q.drawImage(c, im, s)
-        xa, xb = self._x(self.a), self._x(self.b)
+        xa, xb = (max(r.left() - 20, min(r.right() + 20, self._x(k))) for k in (self.a, self.b))
         if self.editable:
-            q.fillRect(QRectF(r.x(), r.y(), xa - r.x(), r.height()), QColor(255, 255, 255, 185))
-            q.fillRect(QRectF(xb, r.y(), r.right() - xb, r.height()), QColor(255, 255, 255, 185))
-        q.restore()
-        if self.editable:
+            q.fillRect(QRectF(r.x(), r.y(), max(0, xa - r.x()), r.height()), QColor(255, 255, 255, 185))
+            q.fillRect(QRectF(xb, r.y(), max(0, r.right() - xb), r.height()), QColor(255, 255, 255, 185))
             q.setPen(QPen(QColor(St.ROUGE), 3))
             q.setBrush(Qt.NoBrush)
-            q.drawRect(QRectF(xa, r.y(), max(1, xb - xa), r.height()))
+            q.drawRect(QRectF(xa, r.y() + 1.5, max(1, xb - xa), r.height() - 3))
+        q.restore()
+        if self.editable:
             q.setPen(Qt.NoPen)
             q.setBrush(QColor(St.ROUGE))
             for x, s in ((xa, -1), (xb, 1)):
-                b = QRectF(x - (11 if s < 0 else 0), r.y() - 2, 11, r.height() + 4)
-                q.drawRoundedRect(b, 4, 4)
-                q.fillRect(QRectF(b.center().x() - 1, b.center().y() - 8, 2, 16), QColor("#ffffff"))
+                if r.left() - 1 <= x <= r.right() + 1:
+                    b = QRectF(x - (11 if s < 0 else 0), r.y() - 2, 11, r.height() + 4)
+                    q.drawRoundedRect(b, 4, 4)
+                    q.fillRect(QRectF(b.center().x() - 1, b.center().y() - 8, 2, 16), QColor("#ffffff"))
         for i, c in self.reperes:
             if self.debut <= i < self.debut + self.n:
                 q.setPen(QPen(QColor("#ffffff"), 1.5))
                 q.setBrush(QColor(c))
                 q.drawEllipse(QPointF(self._x(i), r.bottom() + 3), 5, 5)
-        x = self._x(self.i)
-        q.setPen(QPen(QColor("#ffffff"), 5))
-        q.drawLine(QPointF(x, 3), QPointF(x, 71))
-        q.setPen(QPen(QColor(St.BLEU), 3))
-        q.drawLine(QPointF(x, 3), QPointF(x, 71))
+        if self.debut <= self.i < self.debut + self.n:
+            x = self._x(self.i)
+            q.setPen(QPen(QColor("#ffffff"), 5))
+            q.drawLine(QPointF(x, 3 + dy), QPointF(x, 71 + dy))
+            q.setPen(QPen(QColor(St.BLEU), 3))
+            q.drawLine(QPointF(x, 3 + dy), QPointF(x, 71 + dy))
+
+    def _carte(self, q):
+        """Vue d'ensemble : le passage en rouge, la partie montrée dans un cadre bleu, la tête de lecture."""
+        r = QRectF(self.M, 3, self.width() - 2 * self.M, 8)
+        q.setPen(Qt.NoPen)
+        q.setBrush(QColor("#c9d7e8"))
+        q.drawRoundedRect(r, 4, 4)
+        if self.editable:
+            xa, xb = self._xc(self.a), self._xc(self.b)
+            q.setBrush(QColor(St.ROUGE))
+            q.drawRoundedRect(QRectF(min(xa, r.right() - 3), r.y(), max(3, xb - xa), r.height()), 2, 2)
+        x0, x1 = self._xc(self.debut), self._xc(self.debut + self.n - 1)
+        l = max(8, x1 - x0)
+        q.setPen(QPen(QColor(St.BLEU), 2))
+        q.setBrush(QColor(30, 58, 95, 40))
+        q.drawRoundedRect(QRectF(max(r.left(), min(r.right() - l, (x0 + x1 - l) / 2)), r.y() - 2, l, r.height() + 4), 3, 3)
+        q.setPen(QPen(QColor(St.BLEU), 2))
+        x = self._xc(self.i)
+        q.drawLine(QPointF(x, r.y() - 2), QPointF(x, r.bottom() + 2))

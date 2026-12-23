@@ -28,7 +28,8 @@ OUTILS = [("clic", "Clic", "S", "Clic : l'objet sous la souris est reconnu"), ("
 AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer", "gomme": "La gomme corrige une sélection existante",
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
 ETAPES = {"lecture": "Lecture du passage", "suivi": "Suivi de l'objet", "camera": "Analyse du mouvement de la caméra", "fond": "Reconstruction du décor",
-          "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor"}
+          "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor", "retour": "Suivi de l'objet vers le début du passage",
+          "rendu": "Reconstruction du décor et écriture de la vidéo"}
 DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True}
 
 
@@ -39,6 +40,10 @@ def touche(t):
 def duree(s):
     s = round(s)
     return f"{s} s" if s < 60 else f"{s // 60} min {s % 60:02d}" if s < 3600 else f"{s // 3600} h {s % 3600 // 60:02d}"
+
+
+def duree_passage(s):
+    return f"{s:.1f} s".replace(".", ",") if s < 60 else duree(s)
 
 
 def horloge(s):
@@ -199,6 +204,7 @@ class Fenetre(QMainWindow):
             self.p["outil"] = "clic"
         self.dossier = Path(tempfile.mkdtemp(prefix="disparitor-"))
         self.type = self.photo = self.defileur = self.vig = self.resultat = None
+        self.vigs = []
         self.chemin, self.nom, self.occupe, self.cherche, self.lecture = None, "", False, False, False
         self.objets, self.actif, self.hist, self.futur = [], 0, [], []
         self.i = self.a = self.b = self.version = self.modifie = 0
@@ -390,17 +396,33 @@ class Fenetre(QMainWindow):
         h.addWidget(self.b_lire)
         h.addWidget(outil("apres", "Image suivante (→)", lambda: self.pas(1)))
         h.addWidget(self.l_temps)
+        self.frise = Frise()
+        self.b_loupes = [outil("moins", "Voir plus large dans la barre de temps (molette)", lambda: self.frise.zoomer(2), 18),
+                         outil("plus", "Zoomer dans la barre de temps (molette)", lambda: self.frise.zoomer(0.5), 18),
+                         outil("cadrer", "Zoomer sur le passage à traiter", self.frise.cadrer_passage, 18),
+                         outil("etendre", "Voir toute la vidéo", self.frise.tout_voir, 18)]
         h.addStretch()
         h.addWidget(self.l_passage)
-        self.b_debut = bouton("Début ici", "petit", lambda: self.borner("a", self.i), "Le passage à traiter commence sur cette image (I)")
-        self.b_fin = bouton("Fin ici", "petit", lambda: self.borner("b", self.i), "Le passage à traiter finit sur cette image (O)")
+        self.b_debut = bouton("Début ici", "petit", lambda: self.borner("a", self.i), "Le passage à traiter commence sur l'image affichée (touche I)")
+        self.b_fin = bouton("Fin ici", "petit", lambda: self.borner("b", self.i), "Le passage à traiter finit sur l'image affichée (touche O)")
         h.addWidget(self.b_debut)
         h.addWidget(self.b_fin)
         v.addLayout(h)
-        self.frise = Frise()
         self.frise.deplacee.connect(self.aller)
         self.frise.bornee.connect(self._borner_glisse)
-        v.addWidget(self.frise)
+        self.t_vignettes = QTimer(self, singleShot=True, interval=220)
+        self.t_vignettes.timeout.connect(self._vignettes)
+        self.frise.vue.connect(self._vue_changee)
+        h, g = QHBoxLayout(), QGridLayout()
+        h.setSpacing(6)
+        g.setSpacing(4)
+        for k, b in enumerate(self.b_loupes):  # les loupes, en carré au bout de la barre
+            b.setFixedSize(28, 28)
+            g.addWidget(b, k // 2, k % 2)
+        h.addWidget(self.frise, 1)
+        h.addLayout(g)
+        h.setAlignment(g, Qt.AlignBottom)
+        v.addLayout(h)
         return f
 
     def _panneau(self):
@@ -450,10 +472,11 @@ class Fenetre(QMainWindow):
         self.g_reglages = bloc("Réglages", self.c_taille, self.c_marge, QLabel("Qualité"), self.s_qualite, self.c_change, self.b_vider)
         # fichier final
         self.s_sortie = Segment([("tout", "Vidéo entière"), ("passage", "Passage seul")], "Vidéo à enregistrer")
-        self.s_sortie.change.connect(lambda x: self._regler("sortie", x))
+        self.s_sortie.change.connect(lambda x: (self._regler("sortie", x), self._barre_temps()))
         self.c_son = QCheckBox("Garder le son", checked=self.p["son"])
         self.c_son.toggled.connect(lambda x: self._regler("son", x))
-        self.g_sortie = bloc("Fichier final", self.s_sortie, self.c_son)
+        self.l_sortie = QLabel(objectName="discret", wordWrap=True)
+        self.g_sortie = bloc("Fichier final", self.s_sortie, self.l_sortie, self.c_son)
         # résultat
         self.l_resultat = QLabel(wordWrap=True)
         self.b_retour = bouton("Revenir à la sélection", clic=self.retour)
@@ -743,7 +766,7 @@ class Fenetre(QMainWindow):
             self.defileur, self.ts, self.ips, self.fin, self.a_son = d, v["ts"], v["ips"], v["fin"], v["son"]
             d.image.connect(self._image_lue)
             d.arretee.connect(self.pause)
-            self.a, self.b = 0, min(len(self.ts), self.limite()) - 1
+            self.a, self.b = 0, min(len(self.ts), MAX_IMAGES) - 1
             self.c_change.setChecked(False)
             self.aller(0)
             self.refaire_calques()
@@ -760,18 +783,19 @@ class Fenetre(QMainWindow):
         d.start()
 
     def _fermer_video(self):
-        for x in (self.defileur, self.vig):
-            if x is not None:
-                x.blockSignals(True)
-        if self.vig is not None:
-            self.vig.stop = True
-            self.vig.wait(5000)
+        self.t_vignettes.stop()
+        if self.defileur is not None:
+            self.defileur.blockSignals(True)
+        l = [x for x in (self.vig, *self.vigs) if x is not None]
+        for x in l:
+            x.blockSignals(True)
+            x.stop = True
+        for x in l:
+            x.wait(5000)
+        self.vigs = []
         if self.defileur is not None:
             self.defileur.fermer()
         self.defileur = self.vig = None
-
-    def limite(self):
-        return MAX_IMAGES
 
     def accueil(self):
         if not self.occupe and self._abandonner():
@@ -795,7 +819,7 @@ class Fenetre(QMainWindow):
         a, b = (r["a"], r["b"]) if r and r["extrait"] else (0, len(self.ts) - 1)
         self.i = max(a, min(b, i))
         self.defileur.aller(self.i)
-        self._barre_temps()
+        self._barre_temps(True)
 
     def pas(self, d):
         self.pause()
@@ -830,53 +854,77 @@ class Fenetre(QMainWindow):
             return
         self.i = self.i_vue = i
         self.q_avant, self.q_brut = (avant, apres) if self.resultat and apres is not None else (None, avant)
-        self._barre_temps()
+        self._barre_temps(True)
         self.refaire_calques()
         if not self.lecture:
             self.anticipe.start()
 
-    def _barre_temps(self):
+    def _barre_temps(self, suivre=False):
         if self.type != "video":
             return
         f, r = self.frise, self.resultat
-        f.debut, f.n = (r["a"], r["b"] - r["a"] + 1) if r and r["extrait"] else (0, len(self.ts))
         f.i, f.a, f.b, f.editable = self.i, self.a, self.b, not r and not self.occupe
+        f.etendre(*((r["a"], r["b"] - r["a"] + 1) if r and r["extrait"] else (0, len(self.ts))))
         f.reperes = [] if r else [(k, o.couleur) for o in self.objets for k in o.cles]
+        if suivre:
+            f.montrer(self.i)
         f.update()
-        self.l_temps.setText(f"<b>{horloge(self.ts[self.i] - self.ts[0])}</b> / {horloge(self.fin - self.ts[0])}")
+        t0 = self.ts[0]
+        self.l_temps.setText(f"<b>{horloge(self.ts[self.i] - t0)}</b> / {horloge(self.fin - t0)}")
         n = self.b - self.a + 1
-        self.l_passage.setText("" if r else f"Passage : {horloge(self.ts[self.b] - self.ts[self.a] + 1 / self.ips)} ({n} images)")
+        self.l_passage.setText("" if r else f"De {horloge(self.ts[self.a] - t0)} à {horloge(self.ts[self.b] - t0)} ({'1 image' if n == 1 else duree_passage(self.ts[self.b] - self.ts[self.a] + 1 / self.ips)})")
+        self.l_passage.setToolTip(f"Le passage à traiter, entre les deux poignées rouges : {n} image{'s' if n > 1 else ''}. Maj+I et Maj+O y conduisent.")
+        for k, b in enumerate(self.b_loupes):
+            b.setVisible(f.tn > 60)
+            b.setEnabled((f.n < f.tn, f.n > 12, f.editable and (f.a, f.b) != (f.t0, f.t0 + f.tn - 1), f.zoomee)[k])
+        dehors = len(self.ts) - (self.b - self.a + 1)
+        self.l_sortie.setVisible(not r and self.p["sortie"] == "tout" and dehors > 3000 and dehors / self.ips > 120)
+        self.l_sortie.setText(f"Toute la vidéo ({duree(self.fin - t0)}) sera réécrite, ce qui est long. « Passage seul » n'enregistre que le passage.")
 
-    def borner(self, quoi, i):
+    def borner(self, quoi, i, glisse=False):
+        """Place le début ("a") ou la fin ("b") du passage sur l'image i. Le passage n'a pas de longueur maximale."""
         if self.type != "video" or self.occupe or self.resultat:
             return
-        n = self.limite() - 1
-        i = max(0, min(len(self.ts) - 1, i))
+        dern = len(self.ts) - 1
+        i = max(0, min(dern, i))
         a, b = self.a, self.b
+        garde = min(b - a, MAX_IMAGES - 1)  # longueur conservée quand une borne saute par-dessus l'autre
         if quoi == "a":
-            a, b = min(i, b), min(b, min(i, b) + n)
+            if i > b and not glisse:
+                b = min(dern, i + garde)
+                self.annoncer("Le passage commence maintenant ici. Allez à l'endroit où il doit finir, puis cliquez sur « Fin ici ».", 7000)
+            a = min(i, b)
         else:
-            b, a = max(i, a), max(a, max(i, a) - n)
+            if i < a and not glisse:
+                a = max(0, i - garde)
+                self.annoncer("Le passage finit maintenant ici. Allez à l'endroit où il doit commencer, puis cliquez sur « Début ici ».", 7000)
+            b = max(i, a)
         if (a, b) != (self.a, self.b):
-            if b - a == n and len(self.ts) > n + 1:
-                self.annoncer(f"Un passage compte au plus {n + 1} images. Pour aller plus loin, traitez la vidéo en plusieurs fois.", 6000)
             self.a, self.b = a, b
             for o in self.objets:
                 o.a_jour = False
+            self.frise.a, self.frise.b = a, b
+            if not glisse and self.frise.passage_etroit():
+                self.frise.cadrer_passage()
         self._barre_temps()
         self.refaire_calques()
 
     def _borner_glisse(self, quoi, i):
-        self.borner(quoi, i)
+        self.borner(quoi, i, True)
         self.aller(self.a if quoi == "a" else self.b)
+
+    def _vue_changee(self):
+        self.frise.images = []
+        self.t_vignettes.start()
+        self._barre_temps()
 
     def _vignettes(self):
         if self.type != "video":
             return
-        if self.vig is not None:
+        if self.vig is not None:  # l'ancienne série s'arrête d'elle-même, sans faire attendre la fenêtre
             self.vig.stop = True
             self.vig.blockSignals(True)
-            self.vig.wait(5000)
+            self.vigs = [x for x in self.vigs if x.isRunning()] + [self.vig]
         self._barre_temps()
         f = self.frise
         nb = max(4, round((f.width() - 24) / max(30, 54 * self.W / self.H)))
@@ -1348,10 +1396,11 @@ class Fenetre(QMainWindow):
                 self.toile.setCursor(Qt.OpenHandCursor)
         elif self.type == "video" and k in (Qt.Key_Left, Qt.Key_Right):
             self.pas((1 if k == Qt.Key_Right else -1) * (10 if e.modifiers() & Qt.ShiftModifier else 1))
-        elif t == "i":
-            self.borner("a", self.i)
-        elif t == "o":
-            self.borner("b", self.i)
+        elif t in ("i", "o") and self.type == "video":
+            if e.modifiers() & Qt.ShiftModifier:
+                self.aller(self.a if t == "i" else self.b)
+            else:
+                self.borner("a" if t == "i" else "b", self.i)
         elif k in (Qt.Key_Return, Qt.Key_Enter):
             self.effacer()
         elif t == "0":

@@ -34,7 +34,7 @@ def deballer(e):
 class _Moteur:
     def __init__(self, envoyer, arret):
         self.envoyer, self.arret = envoyer, arret
-        self.v = self.an = None
+        self.v = self.an = self.cle = None
         self._t, self._debut = 0, {}
 
     def verifier(self):
@@ -91,39 +91,51 @@ class _Moteur:
             self.v.fermer()
         self.v = self.an = None
 
-    def _passage(self, chemin, a, b):
+    def _ouvrir(self, a, b, progres, exact):
+        """Le morceau de passage qui commence en a ; le dernier lu reste en mémoire, pour passer du suivi à l'effacement."""
         from . import video
-        self._video(chemin)
-        if self.an is None or (self.an.a, self.an.b) != (a, b):
+        cle = (a, b, exact)
+        if self.an is None or self.cle != cle:
             self.an = None
-            self.an = video.Passage(self.v, a, b, self.progres, self.verifier)
+            self.an = video.Passage(self.v, a, b, lambda e, p: progres(p), self.verifier) if exact else \
+                video.morceau(self.v, a, b, lambda e, p: progres(p), self.verifier)
+            self.cle = cle
         return self.an
 
     def suivre(self, chemin, a, b, objets):
         from . import video
-        an, out = self._passage(chemin, a, b), []
-        for k, o in enumerate(objets):
-            o = {"fixe": o["fixe"], "cles": {i: deballer(m) for i, m in o["cles"].items() if m is not None}}
-            out.append([emballer(m) for m in video.suivre(an, o, lambda p, k=k: self.progres("suivi", (k + p) / len(objets)), self.verifier)])
-        return out
+        self._video(chemin)
+        objets = [{"fixe": o["fixe"], "cles": {i: deballer(m) for i, m in o["cles"].items() if m is not None}} for o in objets]
+        vu = [None, None]  # un objet fixe garde le même masque : on ne l'emballe qu'une fois
+
+        def emballe(m):
+            if m is not vu[0]:
+                vu[:] = m, emballer(m)
+            return vu[1]
+        return video.suivre_tout(self.v, a, b, objets, self._ouvrir, self.progres, self.verifier, emballe)
 
     def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son):
         from . import image, video
-        an = self._passage(chemin, a, b)
-        unions = []
-        for k in range(an.n):
-            u = None
-            for p in pistes:
-                m = deballer(p[k])
-                if m is not None:
-                    m = image.redim_masque(m, an.w, an.h)
-                    u = m if u is None else u | m
-            unions.append(u)
+        self._video(chemin)
+        if not any(m is not None for p in pistes for m in p):
+            raise image.Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
+
+        def unions_de(an):
+            unions = []
+            for k in range(an.a - a, an.b - a + 1):
+                u = None
+                for p in pistes:
+                    m = deballer(p[k])
+                    if m is not None:
+                        m = image.redim_masque(m, an.w, an.h)
+                        u = m if u is None else u | m
+                unions.append(u)
+            return unions
 
         def apercu(i, px):
             e = 480 / max(px.shape[:2])
             self.envoyer("apercu", image.redim(px, max(1, round(px.shape[1] * e)), max(1, round(px.shape[0] * e))))
-        return video.rendre(an, unions, sortie, marge * an.w / 1000, ia_seule, qualite, extrait, son, self.progres, self.verifier, apercu)
+        return video.rendre(self.v, a, b, self._ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, self.progres, self.verifier, apercu)
 
 
 def _boucle(tuyau, arret, journal):
