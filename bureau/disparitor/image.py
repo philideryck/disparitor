@@ -202,18 +202,26 @@ def peindre(img, trou, nom):
     return np.clip(o, 0, 255)
 
 
-def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lambda: None):
-    """Efface `trou` dans px, sur place, par fenêtres carrées adaptées à l'épaisseur du trou."""
+def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lambda: None, vite=False):
+    """Efface `trou` dans px, sur place, par fenêtres carrées adaptées à l'épaisseur du trou.
+    vite : une seule fenêtre par tache, quelle que soit sa taille (vidéo : un calcul par image au lieu de plusieurs)."""
     nom = "lama" if qualite == "soigne" else "migan"
     T = TAILLES[nom]
     h, w = trou.shape
     reste, prof = trou.astype(bool), distance(trou, True)
-    n, _, s, _ = cv2.connectedComponentsWithStats(dilater(trou, 12), connectivity=4)
+    n, _, s, _ = cv2.connectedComponentsWithStats(dilater(trou, 40 if vite else 12), connectivity=4)
     taches = []
     for x, y, cw, ch, _ in s[1:n]:
         ep = prof[y:y + ch, x:x + cw].max()
         grand = max(cw, ch)
         S = max(256 if T == 256 else 320, round(min(grand * 2, max(512, ep * 7))))
+        if vite and grand * 1.6 > S:
+            # un aplat réclame bien plus de décor autour de lui qu'un trait : trois fois sa taille (mesuré sur des étiquettes de générique)
+            S = round(grand * min(3.0, max(1.25, 1.25 + 30 * (ep / grand - 0.02))))
+            if S > min(w, h):
+                S = max(round(grand * 1.25), min(w, h))  # carrée tant que l'image le permet
+            taches.append((x + cw / 2, y + ch / 2, S, (x, y, x + cw, y + ch), True))
+            continue
         if grand * 1.6 <= S:
             taches.append((x + cw / 2, y + ch / 2, S, (x, y, x + cw, y + ch), True))
             continue

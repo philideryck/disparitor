@@ -120,23 +120,67 @@ class _Moteur:
         self._video(chemin)
         return [emballer(m) for m in logo.reperer(self.v, self.verifier)]
 
-    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=()):
-        from . import image, logo, video
+    def examiner(self, chemin, i, zone, w, h):
+        """La zone (x0, y0, x1, y1) de l'image i est-elle un texte ou une étiquette incrustés ? None si non, sinon
+        {a, b : images où l'incrustation est affichée ; encre : son tracé exact, emballé ; masque : le même à la taille
+        w × h de l'affichage ; permanent : elle dure toute la vidéo}."""
+        import numpy as np
+        from . import image, incruste
+        self._video(chemin)
+        v = self.v
+        x0, y0, x1, y1 = (int(round(c)) for c in zone)
+        m = np.zeros((v.h, v.w), np.uint8)
+        m[max(0, y0):min(v.h, y1), max(0, x0):min(v.w, x1)] = 1
+        if not m.any():
+            return None
+        try:
+            r = incruste.examiner(v, i, m, lambda p: None, self.verifier)
+        except image.Annulation:
+            raise
+        except Exception:  # un examen qui échoue ne doit pas gêner la sélection ordinaire
+            return None
+        if r is None:
+            return None
+        return dict(a=r["a"], b=r["b"], permanent=r["permanent"], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)))
+
+    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=(), incrustes=()):
+        """incrustes[q] : None, ou (première image, dernière image, tracé emballé) si l'objet q est un texte ou une étiquette
+        incrustés, reconnus par examiner."""
+        from . import image, incruste, logo, rebouchage, video
         self._video(chemin)
         if not any(m is not None for p in pistes for m in p):
             raise image.Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
         # ce qui reste fixe à l'écran est retiré à part : on ne retrouve pas son décor en suivant la caméra
-        logos, mobiles = [], []
+        logos, mobiles, textes = [], [], []
         for q, p in enumerate(pistes):
+            if q < len(incrustes) and incrustes[q]:
+                ia, ib, encre = incrustes[q]
+                ia, ib, encre = max(a, ia), min(b, ib), deballer(encre)
+                if ia <= ib and encre is not None and encre.shape == (self.v.h, self.v.w):
+                    # rebouchée d'après ce qui l'entoure, image par image : aucune autre image ne montre le décor qu'elle cache
+                    textes.append(rebouchage.Incrustation(self.v, encre, ia, ib, self.verifier))
+                continue
             if q < len(fixes) and fixes[q]:
                 m = None
                 for e in {id(e): e for e in p if e is not None}.values():
                     m = deballer(e) if m is None else m | image.redim_masque(deballer(e), m.shape[1], m.shape[0])
                 if m is not None and m.any():
                     l = logo.etudier(self.v, m, a, b, lambda x, k=q: self.progres("logo", (k + x) / len(pistes)), self.verifier)
-                    if l:
+                    if l and all(g.mode == "film" for g in l):  # logo de chaîne : son voile se lève
                         logos += l
                         continue
+                    # fixe mais affiché un moment seulement (titre désigné à la main) : mêmes soins qu'une incrustation reconnue
+                    k0 = next(k for k, e in enumerate(p) if e is not None)
+                    M = image.redim_masque(m, self.v.w, self.v.h)
+                    try:
+                        r = incruste.examiner(self.v, a + k0, M, lambda x: None, self.verifier)
+                    except image.Annulation:
+                        raise
+                    except Exception:
+                        r = None
+                    ia, ib, encre = (max(a, r["a"]), min(b, r["b"]), r["encre"]) if r else (a, b, image.dilater(M, max(3, self.v.w / 380)))
+                    textes.append(rebouchage.Incrustation(self.v, encre, ia, ib, self.verifier))
+                    continue
             mobiles.append(p)  # un objet de la scène, même immobile : son décor se retrouve dans les autres images
         pistes = mobiles
 
@@ -156,7 +200,7 @@ class _Moteur:
             e = 480 / max(px.shape[:2])
             self.envoyer("apercu", image.redim(px, max(1, round(px.shape[1] * e)), max(1, round(px.shape[0] * e))))
         return video.rendre(self.v, a, b, self._ouvrir, unions_de if pistes else None, sortie, marge, ia_seule, qualite, extrait, son, self.progres,
-                            self.verifier, apercu, logos)
+                            self.verifier, apercu, logos, textes)
 
 
 def _boucle(tuyau, arret, journal):

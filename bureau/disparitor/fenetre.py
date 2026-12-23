@@ -24,7 +24,7 @@ from .vues import Defileur, Demo, Frise, Toile, Vignettes, teinter, vers_qimage
 
 VIDEOS = "mp4 mov m4v mkv webm avi mts m2ts ts wmv mpg mpeg 3gp flv".split()
 OUTILS = [("clic", "Clic", "S", "Clic : l'objet sous la souris est reconnu"), ("pinceau", "Pinceau", "B", "Pinceau : peindre la zone à effacer"),
-          ("gomme", "Gomme", "E", "Gomme : retirer une partie de la sélection"), ("rect", "Cadre", "R", "Cadre : tout effacer dans un rectangle"),
+          ("gomme", "Gomme", "E", "Gomme : retirer une partie de la sélection"), ("rect", "Cadre", "R", "Cadre : tout effacer dans un rectangle. Dans une vidéo, un titre ou une étiquette encadrés sont reconnus tout seuls"),
           ("lasso", "Lasso", "L", "Lasso : entourer à main levée"), ("main", "Déplacer", "H", "Déplacer la vue")]
 AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer", "gomme": "La gomme corrige une sélection existante",
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
@@ -79,6 +79,7 @@ class Objet:
     piste: tuple = None                        # (première image, masques emballés)
     a_jour: bool = False
     auto: bool = False                         # « fixe » a été choisi par l'application, en reconnaissant un logo
+    inc: dict = None                           # texte ou étiquette incrustés : {a, b, encre, i, m}, donnés par l'examen de la zone
 
     @property
     def nom(self):
@@ -209,6 +210,7 @@ class Fenetre(QMainWindow):
         self.type = self.photo = self.defileur = self.vig = self.resultat = None
         self.vigs = []
         self.chemin, self.nom, self.occupe, self.cherche, self.lecture = None, "", False, False, False
+        self.examen = False
         self.objets, self.actif, self.hist, self.futur = [], 0, [], []
         self.i = self.a = self.b = self.version = self.modifie = 0
         self.ts, self.q_brut, self.q_avant, self.candidats, self.enregistre = [0.0], None, None, None, True
@@ -458,7 +460,7 @@ class Fenetre(QMainWindow):
         self.b_objet = bouton("Ajouter un autre objet", "petit", self.ajouter_objet, ic="plus")
         self.s_mouvement = Segment([("suivi", "Il bouge"), ("fixe", "Il reste fixe à l'écran")], "Mouvement de l'objet")
         self.s_mouvement.b["fixe"].setToolTip("Logo, date, titre ou texte incrusté : toujours au même endroit de l'image. "
-                                              "Pour un titre, entourez-le avec l'outil Cadre.")
+                                              "Un titre ou une étiquette encadrés sont reconnus tout seuls.")
         self.s_mouvement.layout().setStretch(1, 2)
         self.s_mouvement.change.connect(self._mouvement)
         self.b_suivre = bouton("Vérifier le suivi", clic=self.verifier_suivi, bulle="Suit l'objet sans rien effacer, pour contrôler la zone colorée avant de lancer")
@@ -569,7 +571,7 @@ class Fenetre(QMainWindow):
         ko = [k for _, k in self.attentes.values() if k]
         self.attentes.clear()
         self._fin_travail()
-        self.cherche = False
+        self.cherche = self.examen = False
         if len(self.chutes) > 4:
             self.annoncer("Le calcul ne démarre pas sur cet ordinateur. Redémarrez Disparitor ; si cela persiste, un antivirus le bloque peut-être.", 0)
         else:
@@ -1006,6 +1008,9 @@ class Fenetre(QMainWindow):
             return o.cles[i]
         if self.type == "image" or not self.a <= i <= self.b:
             return None
+        inc = self.incruste(o)
+        if inc:  # une incrustation n'est à l'écran que de son apparition à sa disparition
+            return inc["m"] if inc["a"] <= i <= inc["b"] else None
         if o.fixe:
             l = [k for k in sorted(o.cles) if k <= i] or sorted(o.cles)[:1]
             return o.cles[l[-1]] if l else None
@@ -1013,6 +1018,11 @@ class Fenetre(QMainWindow):
             m = deballer(o.piste[1][i - o.piste[0]])
             return None if m is None else redim_masque(m, self.mw, self.mh)
         return None
+
+    def incruste(self, o):
+        """L'incrustation reconnue dans cet objet, tant que sa sélection n'a pas été retouchée à la main."""
+        inc = o.inc
+        return inc if inc and len(o.cles) == 1 and o.cles.get(inc["i"]) is inc["m"] else None
 
     def refaire_calques(self):
         if not self.type:
@@ -1035,7 +1045,22 @@ class Fenetre(QMainWindow):
 
     def _peint(self, m, fini):
         if fini:
-            return self.poser(m.copy())
+            o, i = self.objet, self.i
+            if self.type != "video" or self.p["outil"] not in ("rect", "lasso") or self.cherche or self.occupe or m is None:
+                return self.poser(m.copy())
+            # un cadre ou un lasso sur une vidéo : s'il entoure un texte ou une étiquette incrustés, ils sont reconnus
+            import cv2
+            depart, avant, inc = self.masque_de(o, i), o.cles.get(i), self.incruste(o)
+            neuf = m.copy() if depart is None else m & ~depart
+            if inc and inc["i"] != i:  # une incrustation par objet : ce qu'on désigne sur une autre image est autre chose
+                self.ajouter_objet()
+                o, m, depart, avant, inc = self.objet, neuf, None, None, None
+            self.poser(m.copy())
+            x, y, w, h = cv2.boundingRect(neuf)
+            if w > 3 and h > 3 and (depart is None or inc):
+                e = self.W / self.mw
+                self._examiner(o, i, self.version, (x * e, y * e, (x + w) * e, (y + h) * e), o.cles.get(i), avant, inc, None)
+            return
         o = self.objet
         if m is not None:
             self.toile.calques = [teinter(x, y.couleur) for y in self.objets if (x := m if y is o else self.masque_de(y, self.i)) is not None and x.any()]
@@ -1052,6 +1077,8 @@ class Fenetre(QMainWindow):
         else:
             o.cles[i] = m
         o.a_jour = False
+        if self.incruste(o):  # sélection d'une incrustation rétablie (annuler, refaire)
+            o.fixe = o.auto = True
         if not o.cles:
             o.piste = None
             if o.auto:
@@ -1123,7 +1150,7 @@ class Fenetre(QMainWindow):
 
     def _mouvement(self, v):
         o = self.objet
-        o.fixe, o.a_jour, o.piste, o.auto = v == "fixe", False, None, False
+        o.fixe, o.a_jour, o.piste, o.auto, o.inc = v == "fixe", False, None, False, None
         self.refaire_calques()
         self.actualiser()
 
@@ -1177,8 +1204,10 @@ class Fenetre(QMainWindow):
         self._segmenter([(x0, y0, 2), (x1, y1, 3)], lambda l: max(range(3), key=lambda k: l[k][1] - (0.4 if l[k][0].sum() < aire * 0.15 else 0)))
 
     def _segmenter(self, points, choix):
+        if self.type == "video" and (x := self.incruste(self.objet)) and x["i"] != self.i:
+            self.ajouter_objet()  # une incrustation par objet : ce qu'on désigne sur une autre image est autre chose
         o, i, version = self.objet, self.i, self.version
-        depart, avant = self.masque_de(o, i), o.cles.get(i)
+        depart, avant, inc = self.masque_de(o, i), o.cles.get(i), self.incruste(o)
         self.cherche = True
         self.actualiser()
 
@@ -1187,17 +1216,106 @@ class Fenetre(QMainWindow):
             if self.version != version or self.i != i or o not in self.objets or self.objet is not o:
                 return
             l = [(deballer(m) if m else np.zeros((self.mh, self.mw), np.uint8), s) for m, s in l]
-            if not any(m.any() for m, _ in l):
+            vide = not any(m.any() for m, _ in l)
+            if vide and (self.type != "video" or len(points) == 1):
                 return self.annoncer("Je n'ai pas reconnu d'objet ici. Essayez de l'encadrer, ou peignez-le au pinceau.")
-            self.candidats = l, depart, avant
-            self._retenir(choix(l), True)
-            self.f_tailles.setVisible(len(points) == 1)
-            self._placer()
+            if not vide:
+                self.candidats = l, depart, avant
+                self._retenir(choix(l), True)
+                self.f_tailles.setVisible(len(points) == 1)
+                self._placer()
+            if self.type == "video" and (depart is None or inc and inc["i"] == i):
+                # la zone est-elle un texte ou une étiquette incrustés ? Si oui, son tracé exact et sa durée remplacent le contour
+                point = None
+                if len(points) == 2:
+                    zone = points[0][0], points[0][1], points[1][0], points[1][1]
+                else:  # un clic : on examine les alentours, jusqu'au plus grand contour proposé (l'étiquette entière)
+                    import cv2
+                    m = np.zeros((self.mh, self.mw), np.uint8)
+                    for c, _ in l:
+                        if 0 < c.sum() < 0.3 * self.mw * self.mh:
+                            m |= c
+                    x, y, w, h = cv2.boundingRect(m)
+                    if not w:
+                        return
+                    e, g = self.W / self.mw, 0.08 * max(w, h) + 2
+                    zone = (x - g) * e, (y - g) * e, (x + w + g) * e, (y + h + g) * e
+                    point = min(self.mw - 1, int(points[0][0] / e)), min(self.mh - 1, int(points[0][1] / e))
+                self._examiner(o, i, version, zone, None if vide else o.cles.get(i), avant, inc, point)
 
         def ko():
             self.cherche = False
         cle, px = self._source()
         self.demander("selectionner", cle, px, points, self.mw, self.mh, self.W, self.H, ok=ok, ko=ko)
+
+    def _examiner(self, o, i, version, zone, pose, avant, inc, clic):
+        """clic : le point cliqué (en pixels du masque), ou None si la zone a été tracée à la main."""
+        self.cherche = self.examen = True
+        self.actualiser()
+
+        def fin():
+            self.cherche = self.examen = False
+
+        def ok(r):
+            fin()
+            if self.version != version or self.i != i or o not in self.objets or self.objet is not o or o.cles.get(i) is not pose:
+                return
+            m = redim_masque(deballer(r["masque"]), self.mw, self.mh) if r else None
+            if m is not None and clic:  # l'incrustation trouvée doit être celle qu'on a cliquée, pas une voisine
+                g = max(3, self.mw // 60)
+                if not m[max(0, clic[1] - g):clic[1] + g + 1, max(0, clic[0] - g):clic[0] + g + 1].any():
+                    r = None
+            if not r:
+                if pose is None:
+                    self.annoncer("Je n'ai pas reconnu d'objet ici. Essayez de l'encadrer plus largement, ou peignez-le au pinceau.")
+                elif clic:
+                    self.f_tailles.show()
+                    self._placer()
+                return
+            if not m.any():
+                return
+            self.f_tailles.hide()
+            if pose is not None and self.hist:
+                self.hist.pop()  # le contour automatique cède la place au tracé de l'incrustation
+            if r["permanent"]:  # présente d'un bout à l'autre : c'est un logo de chaîne
+                self._appliquer(o, i, avant)
+                if o.cles and not o.fixe:
+                    self.ajouter_objet()
+                return self._designer_logo(m)
+            a, b, encre, cible = r["a"], r["b"], r["encre"], o
+            if inc:  # une seconde étiquette désignée sur la même image : elle rejoint la première
+                a, b, m = min(a, inc["a"]), max(b, inc["b"]), m | inc["m"]
+                encre = self._emballer(deballer(encre) | deballer(inc["encre"]))
+            elif set(o.cles) - {i}:  # l'objet courant est déjà pris ailleurs : l'incrustation devient un objet à part
+                self._appliquer(o, i, avant)
+                self.ajouter_objet()
+                cible = self.objet
+            self.poser(m, None if cible is not o else avant)
+            cible.inc, cible.fixe, cible.auto = dict(a=a, b=b, encre=encre, i=i, m=m), True, True
+            self._passage_des_incrustations()
+            t0 = self.ts[0]
+            self.annoncer(f"Texte incrusté reconnu : il sera effacé de {horloge(self.ts[a] - t0)} à {horloge(self.ts[b] - t0)}, "
+                          "du moment où il apparaît à celui où il disparaît. Lancez l'effacement.", 15000)
+            self.refaire_calques()
+            self.actualiser()
+        self.demander("examiner", str(self.chemin), i, zone, self.mw, self.mh, ok=ok, ko=fin)
+
+    def _passage_des_incrustations(self):
+        """Le passage couvre les incrustations reconnues : rien à régler à la main."""
+        l = [x for x in map(self.incruste, self.objets) if x]
+        if not l:
+            return
+        a, b = min(x["a"] for x in l), max(x["b"] for x in l)
+        if any(o.cles and not self.incruste(o) for o in self.objets) or len(l) > 1:
+            a, b = min(a, self.a), max(b, self.b)  # d'autres objets sont désignés : le passage s'étend sans les perdre
+        if (a, b) != (self.a, self.b):
+            self.a, self.b = a, b
+            for o in self.objets:
+                o.a_jour = False
+            self.frise.a, self.frise.b = a, b
+            if self.frise.passage_etroit():
+                self.frise.cadrer_passage()
+            self._barre_temps()
 
     def _retenir(self, t, neuf):
         l, depart, avant = self.candidats
@@ -1281,7 +1399,8 @@ class Fenetre(QMainWindow):
             self.aller(a)
             QTimer.singleShot(0, self._vignettes)
         self._travailler("Reconstruction du décor", "rendre", str(self.chemin), a, b, [o.piste[1] for o in objets], str(sortie), self.p["margeVideo"],
-                         self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], [o.fixe for o in objets], ok=ok)
+                         self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], [o.fixe for o in objets],
+                         [(x["a"], x["b"], x["encre"]) if (x := self.incruste(o)) else None for o in objets], ok=ok)
 
     def retour(self):
         if not self._abandonner():
@@ -1396,7 +1515,7 @@ class Fenetre(QMainWindow):
             l.setContentsMargins(0, 0, 0, 0)
             l.setSpacing(2)
             n = len(o.cles)
-            etat = "à désigner" if not n else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
+            etat = "à désigner" if not n else "texte incrusté" if self.incruste(o) else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
             b = QPushButton(f"{o.nom}, {etat}", objectName="objet", checkable=True, checked=k == self.actif)
             p = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
             p.fill(0)
@@ -1417,7 +1536,7 @@ class Fenetre(QMainWindow):
     def _aider(self, sel):
         t = ""
         if self.cherche:
-            t = "Je cherche les contours…"
+            t = "J'examine la zone : texte incrusté ou objet de la scène ?" if self.examen else "Je cherche les contours…"
         elif not (self.resultat or self.occupe or self.lecture):
             if not self.objet.cles and not (self.type == "image" and self.modifie):
                 t = "Cliquez sur l'objet ou le logo à effacer, ou encadrez-le" if self.logos and self.p["outil"] == "clic" else AIDES[self.p["outil"]]

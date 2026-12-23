@@ -90,6 +90,7 @@ def tracer(w, x0, y0, x1, y1):
     for k in range(1, 6):
         QTest.mouseMove(T, p(x0 + (x1 - x0) * k / 5, y0 + (y1 - y0) * k / 5))
     QTest.mouseRelease(T, Qt.LeftButton, Qt.NoModifier, p(x1, y1))
+    attendre(lambda: not w.cherche)  # sur une vidéo, la zone tracée est examinée : texte incrusté ou objet de la scène ?
 
 
 def ouvrir_clip(w, clip):
@@ -443,5 +444,144 @@ def test_logo_dans_la_fenetre(fenetre, film_logo, tmp_path):
         avant, _ = ecart_logo(src.image(k), k)
         apres, ailleurs = ecart_logo(v.image(k), k)
         assert apres < max(5, avant / 4) and ailleurs < 4, (k, avant, apres, ailleurs)
+    v.fermer()
+    src.fermer()
+
+
+# ---------- Textes et étiquettes incrustés ----------
+
+NT, TITRE, ETIQ = 72, (20, 55), (8, 50)   # le titre et l'étiquette ne sont affichés qu'un moment, sur un décor qui défile
+
+
+def fond_titre(k):
+    import cv2
+    r = np.random.default_rng(7)
+    a = cv2.resize(r.integers(30, 226, (9, 30, 3)).astype(np.float32), (W + 3 * NT, H), interpolation=cv2.INTER_CUBIC)
+    a += cv2.resize(r.integers(-25, 26, (60, 200, 3)).astype(np.float32), (W + 3 * NT, H), interpolation=cv2.INTER_CUBIC)
+    return np.clip(a[:, 3 * k:3 * k + W], 0, 255).astype(np.uint8)
+
+
+def calque_titre():
+    """(couleurs, opacité) du titre, puis de l'étiquette."""
+    import cv2
+    t = np.zeros((H, W), np.uint8)
+    cv2.putText(t, "TITRE", (56, 82), cv2.FONT_HERSHEY_SIMPLEX, 1.6, 255, 2, cv2.LINE_AA)
+    e = np.zeros((H, W, 3), np.uint8)
+    e[160:196, 180:290] = (240, 200, 30)
+    cv2.putText(e, "Nom", (196, 187), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (40, 30, 30), 2, cv2.LINE_AA)
+    return (np.full((H, W, 3), 250, np.uint8), t / 255.0), (e, (e.sum(2) > 0).astype(float))
+
+
+def image_titre(k):
+    a = fond_titre(k).astype(np.float32)
+    for (c, o), (d, f) in zip(calque_titre(), (TITRE, ETIQ)):
+        if d <= k <= f:
+            a = a * (1 - o[..., None]) + c * o[..., None]
+    return a.astype(np.uint8)
+
+
+@pytest.fixture(scope="session")
+def clip_titre(tmp_path_factory):
+    f = str(tmp_path_factory.mktemp("video") / "titre.mp4")
+    c = av.open(f, "w")
+    s = c.add_stream("libx264", rate=24)
+    s.width, s.height, s.pix_fmt, s.options = W, H, "yuv420p", {"crf": "12"}
+    for k in range(NT):
+        c.mux(s.encode(av.VideoFrame.from_ndarray(image_titre(k), format="rgb24")))
+    c.mux(s.encode())
+    c.close()
+    return f
+
+
+def ecart_titre(px, k, o):
+    """Écart moyen au décor nu, sur les pixels de l'incrustation puis ailleurs."""
+    d = np.abs(px.astype(int) - fond_titre(k)).mean(2)
+    return d[o > 0.5].mean(), d[o == 0].mean()
+
+
+def test_incrustation_reconnue(clip_titre, clip):
+    from disparitor import incruste
+    (_, ot), (_, oe) = calque_titre()
+    v = V.Lecteur(clip_titre)
+    m = np.zeros((H, W), np.uint8)
+    m[40:92, 50:210] = 1
+    r = incruste.examiner(v, 36, m)                      # le titre, désigné au milieu de sa durée
+    assert r and abs(r["a"] - TITRE[0]) <= 1 and abs(r["b"] - TITRE[1]) <= 1 and not r["permanent"], r and (r["a"], r["b"])
+    assert r["encre"][ot > 0.5].mean() > 0.97 and r["encre"].sum() < 4 * (ot > 0.5).sum()
+    # rebouché image par image, sans rien emprunter aux autres : le texte disparaît, le reste de l'image ne change pas
+    from disparitor import rebouchage
+    t = rebouchage.Incrustation(v, r["encre"], r["a"], r["b"])
+    for k in range(18, 41):
+        src = v.image(k)
+        px = src.copy()
+        assert t.retirer(k, px) == (r["a"] <= k <= r["b"])
+        if k in (19, 21, 30, 40):
+            avant, _ = ecart_titre(src, k, ot)
+            apres, _ = ecart_titre(px, k, ot)
+            ailleurs = np.abs(px.astype(int) - src)[r["encre"] == 0].mean()
+            assert (apres < avant / 3 if k > 20 else apres < 6) and ailleurs < 0.5, (k, avant, apres, ailleurs)
+    assert t.r.appels >= 15                               # le décor défile : chaque image est recalculée
+    m[:] = 0
+    m[152:204, 172:298] = 1
+    r = incruste.examiner(v, 30, m)                      # l'étiquette : un aplat, pris en entier avec son texte
+    assert r and abs(r["a"] - ETIQ[0]) <= 1 and abs(r["b"] - ETIQ[1]) <= 1, r and (r["a"], r["b"])
+    assert r["encre"][oe > 0.5].mean() > 0.97 and r["encre"].sum() < 2 * oe.sum()
+    m[:] = 0
+    m[100:150, 20:120] = 1
+    assert incruste.examiner(v, 36, m) is None           # du décor qui défile : rien d'incrusté
+    v.fermer()
+    v = V.Lecteur(clip)
+    m[:] = 0
+    m[84:156, 24 + 80:76 + 80] = 1
+    assert incruste.examiner(v, 10, m) is None           # un objet de la scène, qui se déplace
+    v.fermer()
+
+
+def test_incrustation_dans_la_fenetre(fenetre, clip_titre, tmp_path):
+    w = fenetre
+    (_, ot), (_, oe) = calque_titre()
+    ouvrir_clip(w, clip_titre)
+    w.aller(36)
+    attendre(lambda: w.i_vue == 36)
+    w.encadrer(50, 40, 210, 92)                          # un cadre autour du titre : reconnu seul, passage réglé sur sa durée
+    attendre(lambda: not w.cherche)
+    o = w.objet
+    inc = w.incruste(o)
+    assert inc and o.fixe and (w.a, w.b) == (inc["a"], inc["b"]) and abs(w.a - TITRE[0]) <= 1 and abs(w.b - TITRE[1]) <= 1, (inc, w.messages)
+    assert "incrusté" in w.messages[-1]
+    assert w.masque_de(o, 36) is not None
+    w.aller(30)
+    attendre(lambda: w.i_vue == 30)
+    w.p["outil"] = "rect"                                # l'étiquette, à l'outil Cadre et sur une autre image : un second objet,
+    m = np.zeros((w.mh, w.mw), np.uint8)                 # le passage s'étend
+    m[round(152 * w.mh / H):round(204 * w.mh / H), round(172 * w.mw / W):round(298 * w.mw / W)] = 1
+    w._peint(m | w.masque_de(w.objet, 30), True)         # la toile rend la sélection entière de l'objet courant
+    attendre(lambda: not w.cherche)
+    assert len(w.objets) == 2 and w.incruste(w.objets[1]) and w.incruste(o)
+    assert abs(w.a - ETIQ[0]) <= 1 and abs(w.b - TITRE[1]) <= 1
+    assert w.masque_de(o, 12) is None and w.masque_de(w.objets[1], 12) is not None   # chacune n'est montrée que là où elle figure
+    w.annuler()
+    assert not w.incruste(w.objets[1])
+    w.refaire()
+    assert w.incruste(w.objets[1]) and w.objets[1].fixe
+    w.messages.clear()
+    w.effacer()
+    attendre(lambda: w.resultat or w.messages, 400)
+    assert w.resultat, w.messages
+    f = tmp_path / "sans titre.mp4"
+    assert w.enregistrer_sous(f, "mp4")
+    v, src = V.Lecteur(f), V.Lecteur(clip_titre)
+    assert len(v) == NT
+    for k in (22, 38, 53):
+        avant, _ = ecart_titre(src.image(k), k, ot)
+        apres, ailleurs = ecart_titre(v.image(k), k, ot + oe * (k <= ETIQ[1]))
+        # le décor de l'essai est du bruit coloré : l'IA ne peut pas le deviner au plus juste
+        assert apres < avant / 3 and ailleurs < 7, (k, avant, apres, ailleurs)
+    for k in (12, 30, 48):
+        avant, _ = ecart_titre(src.image(k), k, oe)
+        apres, _ = ecart_titre(v.image(k), k, oe)
+        assert apres < avant / 2, (k, avant, apres)       # l'étiquette a disparu ; ce qu'elle cachait est inventé
+    for k in (3, 62):                                    # hors de leur durée, l'image n'est pas touchée
+        assert np.abs(v.image(k).astype(int) - src.image(k)).mean() < 2.5
     v.fermer()
     src.fermer()

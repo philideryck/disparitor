@@ -839,11 +839,12 @@ class Ecrivain:
         self.c = self.sc = None
 
 
-def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None, logos=()):
+def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None, logos=(),
+           textes=()):
     """Efface les zones du passage a..b et enregistre la vidéo dans `sortie`. Renvoie {son_perdu}.
     ouvrir(a, b, progres, exact) donne le morceau qui commence en a ; unions_de(morceau) ses masques (None : rien à effacer) ;
-    marge en millièmes de la largeur. logos : incrustations fixes (logo.Logo), retirées sans analyse du mouvement ;
-    unions_de vaut None s'il n'y a rien d'autre à effacer."""
+    marge en millièmes de la largeur. logos : incrustations permanentes (logo.Logo), retirées sans analyse du mouvement ;
+    textes : textes et étiquettes incrustés un moment (rebouchage.Incrustation). unions_de vaut None s'il n'y a rien d'autre à effacer."""
     debut, fin = (a, b) if extrait else (0, len(v) - 1)
     N, long = fin - debut + 1, unions_de is not None and b - a + 1 > MAX_IMAGES
     total, analyse = N + (b - a + 1), 0  # un passage long avance sur une seule barre : analyse et écriture confondues
@@ -870,13 +871,15 @@ def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait
                         e = Effaceur(an, unions, marge * an.w / 1000, ia_seule, qualite, avance, verifier)
                     analyse += an.n
                 efface = e is not None and e.unions[i - an.a] is not None
-                if efface or logos:
+                if efface or logos or textes:
                     px = px.copy()
                 if efface:
                     px = e.effacer(i - an.a, px)
                 for l in logos:
                     l.retirer(px)
-                if efface and (i - an.a) % 12 == 0 or logos and not efface and (i - a) % 48 == 0:
+                for t in textes:
+                    efface |= t.retirer(i, px)
+                if efface and (i - a) % 12 == 0 or logos and not efface and (i - a) % 48 == 0:
                     apercu(i, px)
             out.ajouter(i, px)
             progres("rendu", (i - debut + 1 + analyse) / total) if long else progres("ecriture", (i - debut + 1) / N)
