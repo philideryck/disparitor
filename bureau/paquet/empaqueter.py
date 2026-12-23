@@ -17,7 +17,7 @@ from pathlib import Path
 
 ICI = Path(__file__).resolve().parent
 RACINE = ICI.parent.parent
-VERSION = "2.1"
+VERSION = (RACINE / "bureau" / "disparitor" / "__init__.py").read_text(encoding="utf-8").split('"')[1]
 SORTIE = RACINE / "dist" / "bureau"
 MODULES_QT = {"QtCore", "QtGui", "QtWidgets", "QtSvg", "QtDBus", "QtNetwork"}  # QtNetwork et QtDBus : seulement si les autres s'y lient
 PUCES = {"arm64": ("aarch64", 0x0100000C), "x86_64": ("x86_64", 0x01000007)}
@@ -293,7 +293,7 @@ def windows(atelier):
                                   '</requestedPrivileges></security></trustInfo><compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>'
                                   '<supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility><application xmlns="urn:schemas-microsoft-com:asm.v3">'
                                   '<windowsSettings><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>')
-    (t / "d.rc").write_text('1 ICON "disparitor.ico"\n1 24 "d.manifest"\n1 VERSIONINFO\nFILEVERSION 2,1,0,0\nPRODUCTVERSION 2,1,0,0\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\n'
+    (t / "d.rc").write_text('1 ICON "disparitor.ico"\n1 24 "d.manifest"\n1 VERSIONINFO\nFILEVERSION 2,2,0,0\nPRODUCTVERSION 2,2,0,0\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\n'
                             'BLOCK "040c04b0"\nBEGIN\nVALUE "FileDescription", "Disparitor"\nVALUE "ProductName", "Disparitor"\nVALUE "FileVersion", "2.0"\nEND\nEND\n'
                             'BLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x40c, 1200\nEND\nEND\n')
     lancer("x86_64-w64-mingw32-windres", "d.rc", "-O", "coff", "d.res", cwd=t)

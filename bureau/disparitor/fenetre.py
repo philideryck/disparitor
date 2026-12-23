@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QGuiApplicatio
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
+from . import __version__
 from . import photo as Ph
 from . import style as St
 from .image import Refus, redim, redim_masque
@@ -29,7 +30,7 @@ AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "P
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
 ETAPES = {"lecture": "Lecture du passage", "suivi": "Suivi de l'objet", "camera": "Analyse du mouvement de la caméra", "fond": "Reconstruction du décor",
           "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor", "retour": "Suivi de l'objet vers le début du passage",
-          "rendu": "Reconstruction du décor et écriture de la vidéo"}
+          "rendu": "Reconstruction du décor et écriture de la vidéo", "logo": "Étude du logo"}
 DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True}
 
 
@@ -47,6 +48,7 @@ def duree_passage(s):
 
 
 def horloge(s):
+    s = round(s * 10) / 10
     return f"{int(s // 60)}:{s % 60:04.1f}".replace(".", ",")
 
 
@@ -76,6 +78,7 @@ class Objet:
     cles: dict = field(default_factory=dict)   # numéro d'image -> masque posé à la main
     piste: tuple = None                        # (première image, masques emballés)
     a_jour: bool = False
+    auto: bool = False                         # « fixe » a été choisi par l'application, en reconnaissant un logo
 
     @property
     def nom(self):
@@ -266,8 +269,8 @@ class Fenetre(QMainWindow):
         g = QVBoxLayout()
         g.setSpacing(18)
         t = QLabel("Faites disparaître ce qui gêne", objectName="titre", wordWrap=True)
-        i = QLabel("Un passant, un poteau, un logo, une date incrustée : cliquez dessus et le décor se referme derrière, sur une photo, "
-                   "une vidéo entière ou juste un passage.", objectName="intro", wordWrap=True)
+        i = QLabel("Un passant, un poteau, une date incrustée : cliquez dessus et le décor se referme derrière, sur une photo, une vidéo "
+                   "entière ou juste un passage. Le logo d'une chaîne est repéré tout seul et retiré de tout le film.", objectName="intro", wordWrap=True)
         self.depot = d = QPushButton(objectName="depot")
         d.setCursor(Qt.PointingHandCursor)
         d.setMinimumHeight(132)
@@ -281,7 +284,8 @@ class Fenetre(QMainWindow):
         dl.setSpacing(2)
         dl.insertStretch(0)
         dl.addStretch()
-        n = QLabel("Tout se passe sur votre ordinateur : vos fichiers ne sont envoyés nulle part.", objectName="discret", wordWrap=True)
+        n = QLabel(f"Tout se passe sur votre ordinateur : vos fichiers ne sont envoyés nulle part. Version {__version__}.", objectName="discret",
+                   wordWrap=True)
         g.addStretch()
         for w in (t, i, d, n):
             g.addWidget(w)
@@ -453,7 +457,8 @@ class Fenetre(QMainWindow):
         self.liste.setSpacing(6)
         self.b_objet = bouton("Ajouter un autre objet", "petit", self.ajouter_objet, ic="plus")
         self.s_mouvement = Segment([("suivi", "Il bouge"), ("fixe", "Il reste fixe à l'écran")], "Mouvement de l'objet")
-        self.s_mouvement.b["fixe"].setToolTip("Logo, date ou texte incrusté : toujours au même endroit de l'image")
+        self.s_mouvement.b["fixe"].setToolTip("Logo, date, titre ou texte incrusté : toujours au même endroit de l'image. "
+                                              "Pour un titre, entourez-le avec l'outil Cadre.")
         self.s_mouvement.layout().setStretch(1, 2)
         self.s_mouvement.change.connect(self._mouvement)
         self.b_suivre = bouton("Vérifier le suivi", clic=self.verifier_suivi, bulle="Suit l'objet sans rien effacer, pour contrôler la zone colorée avant de lancer")
@@ -714,6 +719,7 @@ class Fenetre(QMainWindow):
         self.i = self.i_vue = self.modifie = 0
         self.version += 1
         self.photo = self.q_brut = self.q_avant = self.resultat = None
+        self.logos = []
         self.enregistre = True
         self.cherche = False
         self.f_tailles.hide()
@@ -772,6 +778,7 @@ class Fenetre(QMainWindow):
             self.refaire_calques()
             self.actualiser()
             QTimer.singleShot(0, self._vignettes)
+            self._reperer_logos()
 
         def refusee(m):
             fini()
@@ -781,6 +788,55 @@ class Fenetre(QMainWindow):
         d.refusee.connect(refusee)
         self.attente_video = d
         d.start()
+
+    def _reperer_logos(self):
+        """Cherche, sans bloquer, ce qui est incrusté en permanence dans la vidéo : un clic dessus le sélectionnera en entier."""
+        version = self.version
+
+        def ok(l):
+            if self.version != version or self.type != "video":
+                return
+            self.logos = [redim_masque(deballer(e), self.mw, self.mh) for e in l if e]
+            if self.logos and not (self.occupe or self.resultat or self.objet.cles):
+                un = len(self.logos) == 1
+                self.annoncer("J'ai repéré un logo incrusté dans cette vidéo." if un else f"J'ai repéré {len(self.logos)} logos incrustés dans cette vidéo.",
+                              30000, ("Le sélectionner" if un else "Les sélectionner", self.choisir_logos))
+            self.actualiser()
+        self.demander("reperer", str(self.chemin), ok=ok)
+
+    def choisir_logos(self):
+        """Sélectionne d'un coup toutes les incrustations repérées, sur toute la vidéo."""
+        if self.occupe or self.resultat or self.cherche or not self.logos or self.i != self.i_vue:
+            return
+        o = self.objet
+        if o.cles and not o.fixe:
+            self.ajouter_objet()
+            o = self.objet
+        m = np.zeros((self.mh, self.mw), np.uint8)
+        for l in self.logos:
+            m |= l
+        self._designer_logo(m)
+
+    def _designer_logo(self, m):
+        o = self.objet
+        ancien = self.masque_de(o, self.i)
+        if not o.fixe:
+            o.fixe = o.auto = True
+        self.f_tailles.hide()
+        self.poser(m if ancien is None else m | ancien)
+        if (self.a, self.b) == (0, len(self.ts) - 1):
+            return self.annoncer("Logo sélectionné. Lancez l'effacement.", 12000)
+        a, b = self.a, self.b
+
+        def passage_seul():
+            self.borner("a", 0)
+            self.borner("b", b)
+            self.borner("a", a)
+            self.frise.cadrer_passage()
+        self.borner("a", 0)
+        self.borner("b", len(self.ts) - 1)
+        self.frise.tout_voir()
+        self.annoncer("Logo sélectionné sur toute la vidéo. Lancez l'effacement.", 20000, ("Passage seul", passage_seul))
 
     def _fermer_video(self):
         self.t_vignettes.stop()
@@ -998,6 +1054,8 @@ class Fenetre(QMainWindow):
         o.a_jour = False
         if not o.cles:
             o.piste = None
+            if o.auto:
+                o.fixe = o.auto = False
         self.refaire_calques()
         self.actualiser()
 
@@ -1065,7 +1123,7 @@ class Fenetre(QMainWindow):
 
     def _mouvement(self, v):
         o = self.objet
-        o.fixe, o.a_jour, o.piste = v == "fixe", False, None
+        o.fixe, o.a_jour, o.piste, o.auto = v == "fixe", False, None, False
         self.refaire_calques()
         self.actualiser()
 
@@ -1100,6 +1158,11 @@ class Fenetre(QMainWindow):
             n = (m & (l != l[v, u])).astype(np.uint8)
             self.f_tailles.hide()
             return self.poser(n if n.any() or self.type == "video" and self.objet.piste else None)
+        for l in self.logos:  # un logo incrusté se prend en entier : le contour automatique n'y verrait que le décor derrière lui
+            if l[v, u]:
+                if self.objet.cles and not self.objet.fixe:
+                    self.ajouter_objet()
+                return self._designer_logo(l)
         tot = self.mw * self.mh
 
         def choix(l):
@@ -1218,7 +1281,7 @@ class Fenetre(QMainWindow):
             self.aller(a)
             QTimer.singleShot(0, self._vignettes)
         self._travailler("Reconstruction du décor", "rendre", str(self.chemin), a, b, [o.piste[1] for o in objets], str(sortie), self.p["margeVideo"],
-                         self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], ok=ok)
+                         self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], [o.fixe for o in objets], ok=ok)
 
     def retour(self):
         if not self._abandonner():
@@ -1357,7 +1420,7 @@ class Fenetre(QMainWindow):
             t = "Je cherche les contours…"
         elif not (self.resultat or self.occupe or self.lecture):
             if not self.objet.cles and not (self.type == "image" and self.modifie):
-                t = AIDES[self.p["outil"]]
+                t = "Cliquez sur l'objet ou le logo à effacer, ou encadrez-le" if self.logos and self.p["outil"] == "clic" else AIDES[self.p["outil"]]
             elif self.p["outil"] == "gomme" and not self.objet.cles:
                 t = AIDES["gomme"]
         self.l_aide.setText(t)

@@ -119,6 +119,46 @@ class Lecteur:
             yield voulu, dern
             voulu += 1
 
+    def reparties(self, nb, cote=None, a=0, b=None):
+        """Jusqu'à nb images réparties entre les images a et b (toute la vidéo par défaut) : (numéro, tableau RVB). Elles sont
+        prises sur des images clés tant qu'il y en a assez, ce qui se lit vite même dans un long film."""
+        b = len(self.pts) - 1 if b is None else b
+        nb = min(nb, b - a + 1)
+        c = av.open(self.chemin)
+        try:
+            p = c.streams[self.piste]
+            getattr(p, "cctx", p).thread_type = "AUTO"
+            dernier = -1
+            for k in range(nb):
+                i = a + round((k + 0.5) / nb * (b - a))
+                if i <= dernier:
+                    continue
+                c.seek(max(0, self.pts[i]) if self.pts[i] >= 0 else self.pts[i], stream=p, backward=True, any_frame=False)
+                f, cle = None, True
+                for g in self._decoder_de(c, p):
+                    j = self._numero(g)
+                    if j >= i or cle and j > dernier and j >= a:  # l'image clé si elle est neuve, sinon l'image visée
+                        f = g
+                        break
+                    cle = False
+                if f is not None and dernier < j <= b:
+                    dernier = j
+                    yield j, self._rvb(f, cote)
+        finally:
+            c.close()
+
+    @staticmethod
+    def _decoder_de(c, p):
+        for q in c.demux(p):
+            try:
+                yield from q.decode()
+            except av.InvalidDataError:
+                continue
+
+    def _numero(self, f):
+        t = f.pts if f.pts is not None else f.dts
+        return 0 if t is None else min(len(self.pts) - 1, bisect_left(self.pts, t))
+
     def image(self, i, cote=None):
         for _, img in self.images(i, i, cote):
             return img
@@ -799,12 +839,13 @@ class Ecrivain:
         self.c = self.sc = None
 
 
-def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None):
+def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None, logos=()):
     """Efface les zones du passage a..b et enregistre la vidéo dans `sortie`. Renvoie {son_perdu}.
     ouvrir(a, b, progres, exact) donne le morceau qui commence en a ; unions_de(morceau) ses masques (None : rien à effacer) ;
-    marge en millièmes de la largeur."""
+    marge en millièmes de la largeur. logos : incrustations fixes (logo.Logo), retirées sans analyse du mouvement ;
+    unions_de vaut None s'il n'y a rien d'autre à effacer."""
     debut, fin = (a, b) if extrait else (0, len(v) - 1)
-    N, long = fin - debut + 1, b - a + 1 > MAX_IMAGES
+    N, long = fin - debut + 1, unions_de is not None and b - a + 1 > MAX_IMAGES
     total, analyse = N + (b - a + 1), 0  # un passage long avance sur une seule barre : analyse et écriture confondues
     provisoire = f"{sortie}.partiel"
     out, lecteur, an, e = None, Lecteur(v.chemin), None, None
@@ -813,7 +854,7 @@ def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait
         for i, px in lecteur.images(debut, fin):
             verifier()
             if a <= i <= b:
-                if an is None or i > an.b:
+                if unions_de is not None and (an is None or i > an.b):
                     an = e = None  # libère le morceau précédent avant de lire le suivant
                     ecrit, reste = i - debut, min(MAX_IMAGES, b - i + 1)
 
@@ -828,10 +869,15 @@ def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait
                     if any(u is not None and u.any() for u in unions):
                         e = Effaceur(an, unions, marge * an.w / 1000, ia_seule, qualite, avance, verifier)
                     analyse += an.n
-                if e is not None and e.unions[i - an.a] is not None:
-                    px = e.effacer(i - an.a, px.copy())
-                    if (i - an.a) % 12 == 0:
-                        apercu(i, px)
+                efface = e is not None and e.unions[i - an.a] is not None
+                if efface or logos:
+                    px = px.copy()
+                if efface:
+                    px = e.effacer(i - an.a, px)
+                for l in logos:
+                    l.retirer(px)
+                if efface and (i - an.a) % 12 == 0 or logos and not efface and (i - a) % 48 == 0:
+                    apercu(i, px)
             out.ajouter(i, px)
             progres("rendu", (i - debut + 1 + analyse) / total) if long else progres("ecriture", (i - debut + 1) / N)
         out.finir()

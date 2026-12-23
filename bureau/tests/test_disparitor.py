@@ -347,3 +347,101 @@ def test_long_passage_dans_la_fenetre(morceaux, fenetre, clip_long, tmp_path):
         assert np.abs(v.image(k - 5)[95:145, x + 5:x + 35].astype(int) - decor()[95:145, x + 5:x + 35]).mean() < 16, k
     v.fermer()
     w.enregistre = True
+
+
+# ---------- Logo incrusté ----------
+
+VOILE = np.zeros((H, W, 1), np.float32)   # un « T » et un cadre blancs, à demi transparents, en haut à droite
+VOILE[22:30, 232:262], VOILE[30:54, 243:251] = 0.5, 0.5
+VOILE[22:54, 270:300] = 0.5
+VOILE[30:46, 278:292] = 0
+NL = 240                                  # 40 plans de 6 images : le décor change sans cesse derrière le logo
+
+
+def image_film(k, logo=True):
+    import cv2
+    r = np.random.default_rng(100 + k // 6)
+    a = cv2.resize(r.integers(0, 256, (5, 7, 3)).astype(np.float32), (W + 40, H), interpolation=cv2.INTER_CUBIC)[:, k % 6 * 4:k % 6 * 4 + W]
+    a = np.clip(a, 0, 255)
+    return (a * (1 - VOILE) + 255 * VOILE if logo else a).astype(np.uint8)
+
+
+@pytest.fixture(scope="session")
+def film_logo(tmp_path_factory):
+    f = str(tmp_path_factory.mktemp("video") / "film.mp4")
+    c = av.open(f, "w")
+    s = c.add_stream("libx264", rate=24)
+    s.width, s.height, s.pix_fmt, s.options = W, H, "yuv420p", {"crf": "14", "g": "6"}
+    for k in range(NL):
+        c.mux(s.encode(av.VideoFrame.from_ndarray(image_film(k), format="rgb24")))
+    c.mux(s.encode())
+    c.close()
+    return f
+
+
+def ecart_logo(px, k):
+    """Écart moyen à l'image sans logo, sur les pixels du logo puis ailleurs."""
+    d = np.abs(px.astype(int) - image_film(k, False)).mean(2)
+    return d[VOILE[..., 0] > 0].mean(), d[VOILE[..., 0] == 0].mean()
+
+
+def test_logo_repere_et_retire(film_logo):
+    from disparitor import logo
+    v = V.Lecteur(film_logo)
+    blocs = logo.reperer(v)
+    assert len(blocs) == 1
+    m = I.redim_masque(blocs[0], W, H)
+    assert m[VOILE[..., 0] > 0].mean() > 0.95 and m.sum() < 5 * (VOILE > 0).sum()
+    lg = logo.Logo(v, m, 0, 23)
+    assert lg.mode == "film"
+    assert abs(float(np.median(lg.p[lg.voile])) - 0.5) < 0.08   # la transparence du logo est retrouvée
+    for k in (3, 100, 200):
+        px = v.image(k)
+        avant, _ = ecart_logo(px, k)
+        lg._etat = None
+        apres, ailleurs = ecart_logo(lg.retirer(px.copy()), k)
+        assert apres < max(4, avant / 5) and ailleurs < 3, (k, avant, apres, ailleurs)
+    # une image où le logo manque (publicité) n'est pas abîmée
+    lg._etat = None
+    sans = image_film(50, False)
+    assert np.abs(lg.retirer(sans.copy()).astype(int) - sans).mean() < 0.5
+    # une zone sans rien de permanent n'est pas prise pour un logo
+    m = np.zeros((H, W), np.uint8)
+    m[150:190, 40:100] = 1
+    assert logo.Logo(v, m, 0, 23).mode is None
+    v.fermer()
+
+
+def test_logo_dans_la_fenetre(fenetre, film_logo, tmp_path):
+    w = fenetre
+    ouvrir_clip(w, film_logo)
+    attendre(lambda: w.logos)
+    assert "logo" in w.messages[-1]
+    w.borner("b", 30)
+    w.cliquer(247, 40)   # sur le « T » : tout le logo est pris d'un coup, fixe, sur toute la vidéo
+    attendre(lambda: w.objet.cles)
+    o = w.objet
+    assert o.fixe and (w.a, w.b) == (0, NL - 1)
+    m = I.redim_masque(o.cles[0], W, H)
+    assert m[VOILE[..., 0] > 0].mean() > 0.95
+    w.annuler()
+    assert not o.cles and not o.fixe
+    w.refaire()
+    w.cliquer(247, 40)   # un second clic au même endroit retire la sélection
+    assert not o.cles and not o.fixe
+    w.choisir_logos()
+    assert o.fixe and o.cles
+    w.messages.clear()
+    w.effacer()
+    attendre(lambda: w.resultat or w.messages, 180)
+    assert w.resultat, w.messages
+    f = tmp_path / "sans logo.mp4"
+    assert w.enregistrer_sous(f, "mp4")
+    v, src = V.Lecteur(f), V.Lecteur(film_logo)
+    assert len(v) == NL
+    for k in (2, 121, 236):
+        avant, _ = ecart_logo(src.image(k), k)
+        apres, ailleurs = ecart_logo(v.image(k), k)
+        assert apres < max(5, avant / 4) and ailleurs < 4, (k, avant, apres, ailleurs)
+    v.fermer()
+    src.fermer()

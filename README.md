@@ -23,6 +23,7 @@ python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est 
 | `fenetre.py`, `vues.py`, `style.py` | écran, gestes, frise, lecture en fond |
 | `service.py` | programme de calcul séparé, arrêt et reprise |
 | `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture et écriture |
+| `logo.py` | logos de chaîne et titres incrustés : repérage, retrait par transparence |
 | `photo.py` | photos : orientation, transparence, profil de couleurs |
 
 ## Version pour navigateur
@@ -34,6 +35,8 @@ Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome 
 2. Cliquer sur l'objet, ou l'encadrer. Le pinceau, la gomme, le cadre et le lasso servent à corriger. Penser à l'ombre.
 3. Pour une vidéo : régler le passage avec « Début ici » et « Fin ici » ou avec les poignées rouges (la molette zoome dans la barre de temps), dire si l'objet bouge ou reste fixe à l'écran, puis « Vérifier le suivi ». Si la zone décroche sur une image, la corriger et relancer.
 4. « Effacer », comparer avant et après, télécharger.
+
+Logo de chaîne (application de bureau) : il est repéré à l'ouverture de la vidéo. Le bouton « Le sélectionner », ou un clic sur le logo, le prend en entier sur toute la vidéo. Un logo à demi transparent est retiré en rendant à l'image sa lumière et son contraste, sans rien inventer ; ses parties opaques sont rebouchées d'après les pixels voisins. Les moments où il disparaît ou s'estompe (publicité, générique) sont reconnus. Pour un titre affiché quelques secondes : l'entourer avec l'outil Cadre, choisir « Il reste fixe à l'écran » et régler le passage sur sa durée.
 
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
 

@@ -114,11 +114,30 @@ class _Moteur:
             return vu[1]
         return video.suivre_tout(self.v, a, b, objets, self._ouvrir, self.progres, self.verifier, emballe)
 
-    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son):
-        from . import image, video
+    def reperer(self, chemin):
+        """Les incrustations permanentes de la vidéo (logo de chaîne…), en masques emballés."""
+        from . import logo
+        self._video(chemin)
+        return [emballer(m) for m in logo.reperer(self.v, self.verifier)]
+
+    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=()):
+        from . import image, logo, video
         self._video(chemin)
         if not any(m is not None for p in pistes for m in p):
             raise image.Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
+        # ce qui reste fixe à l'écran est retiré à part : on ne retrouve pas son décor en suivant la caméra
+        logos, mobiles = [], []
+        for q, p in enumerate(pistes):
+            if q < len(fixes) and fixes[q]:
+                m = None
+                for e in {id(e): e for e in p if e is not None}.values():
+                    m = deballer(e) if m is None else m | image.redim_masque(deballer(e), m.shape[1], m.shape[0])
+                l = m is not None and m.any() and logo.Logo(self.v, m, a, b, lambda x, k=q: self.progres("logo", (k + x) / len(pistes)), self.verifier)
+                if l and l.mode:
+                    logos.append(l)
+                    continue
+            mobiles.append(p)  # un objet de la scène, même immobile : son décor se retrouve dans les autres images
+        pistes = mobiles
 
         def unions_de(an):
             unions = []
@@ -135,7 +154,8 @@ class _Moteur:
         def apercu(i, px):
             e = 480 / max(px.shape[:2])
             self.envoyer("apercu", image.redim(px, max(1, round(px.shape[1] * e)), max(1, round(px.shape[0] * e))))
-        return video.rendre(self.v, a, b, self._ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, self.progres, self.verifier, apercu)
+        return video.rendre(self.v, a, b, self._ouvrir, unions_de if pistes else None, sortie, marge, ia_seule, qualite, extrait, son, self.progres,
+                            self.verifier, apercu, logos)
 
 
 def _boucle(tuyau, arret, journal):
