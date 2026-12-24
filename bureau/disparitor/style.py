@@ -27,6 +27,16 @@ ICONES = {
     "etendre": '<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "moins": '<path d="M5 12h14"/>',
+    "marge": '<circle cx="12" cy="12" r="4.500" fill="COULEUR" fill-opacity=".25"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 2.500"/>',
+    "loupe": '<circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/>',
+    "retour": '<path d="M4 12a8 8 0 1 0 2.500-5.800M4 4v4.500h4.500"/>',
+    "eau": '<path d="M3 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0M3 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0M3 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/>',
+    "objet": '<circle cx="12" cy="6.500" r="3"/><path d="M5.500 20c0-5 2.500-8 6.500-8s6.500 3 6.500 8"/>',
+    "titre": '<path d="M5 6h14M12 6v11M4 20.500h16"/>',
+    "logo": '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="16.500" cy="9.500" r="2" fill="COULEUR"/>',
+    "photo": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="15.500" cy="9" r="1.200"/>',
+    "aide": '<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500c0-3.300 5-3.300 5 0 0 2-2.500 2-2.500 4M12 16.800v.2"/>',
+    "essai": '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.500 2M9.500 2.500h5"/>',
 }
 LOGO = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">FOND<circle cx="13" cy="16" r="10" fill="#1e3a5f"/>'
         '<circle cx="20" cy="16" r="9" fill="none" stroke="#c0392b" stroke-width="2.500" stroke-dasharray="4 3.500"/></svg>')
@@ -75,7 +85,7 @@ QToolTip {{ background: {BLEU}; color: #ffffff; border: 0; padding: 5px 8px; }}
 #barre {{ background: #ffffff; border-bottom: 1px solid {BORD}; }}
 #marque {{ font-family: 'Syne'; font-weight: 800; font-size: 20px; color: {BLEU}; border: 0; background: transparent; padding: 4px 6px; text-align: left; }}
 #fichier, #discret {{ color: {DOUX}; }}
-#titre {{ font-family: 'Syne'; font-weight: 800; font-size: 46px; color: {BLEU}; }}
+#titre {{ font-family: 'Syne'; font-weight: 800; font-size: 40px; color: {BLEU}; }}
 #intro {{ font-size: 17px; color: {DOUX}; }}
 QLabel[titre="1"] {{ font-family: 'Syne'; font-weight: 700; font-size: 16px; color: {BLEU}; }}
 #depot {{ background: {PALE}; border: 2px dashed {BLEU2}; border-radius: 12px; }}
@@ -94,6 +104,8 @@ QPushButton[genre="bleu"]:hover {{ background: {BLEU2}; }}
 QPushButton[genre="lien"] {{ background: transparent; color: {BLEU2}; padding: 4px 0; text-decoration: underline; font-weight: 500; text-align: left; }}
 QPushButton[genre="lien"]:focus {{ border: 0; padding: 4px 0; color: {ROUGE}; }}
 QPushButton[genre="petit"] {{ padding: 6px 11px; font-size: 13px; }}
+QPushButton[genre="petit"]:focus {{ padding: 4px 9px; }}
+QPushButton[genre="petitbleu"]:focus {{ padding: 6px 12px; }}
 QToolButton {{ border: 0; border-radius: 9px; background: transparent; padding: 7px; color: {BLEU}; }}
 QToolButton:hover {{ background: {CLAIR}; }}
 QToolButton:focus {{ border: 2px solid #6aa5ea; padding: 5px; }}
@@ -118,6 +130,41 @@ QToolButton:focus {{ border: 2px solid #6aa5ea; padding: 5px; }}
 #annonce QLabel {{ color: #ffffff; background: transparent; }}
 #travail {{ background: #ffffff; border: 1px solid {BORD}; border-radius: 14px; }}
 #travail QLabel {{ background: transparent; }}
+#fil {{ background: #fffaf2; border-bottom: 1px solid #f0dfc4; }}
+#fil QLabel {{ background: transparent; }}
+#phrase {{ font-size: 15px; }}
+#discretbouton {{ background: transparent; color: {DOUX}; font-weight: 500; font-size: 12px; padding: 3px 8px; }}
+#discretbouton:hover {{ color: {BLEU}; background: #f6ead6; }}
+QPushButton[genre="petitbleu"] {{ background: {BLEU}; color: #ffffff; padding: 8px 14px; }}
+QPushButton[genre="petitbleu"]:hover {{ background: {BLEU2}; }}
+QPushButton[genre="petitbleu"]:disabled {{ background: #a9b7c8; }}
+QPushButton[genre="lienclair"] {{ background: transparent; color: {CLAIR}; padding: 6px 0; font-weight: 500; font-size: 13px; text-decoration: underline; }}
+#carte {{ background: {PALE}; border: 1px solid {BORD}; border-radius: 11px; }}
+#carte QLabel, #choix QLabel {{ background: transparent; }}
+#gras {{ font-weight: 700; font-size: 15px; color: {BLEU}; }}
+#choix {{ background: #ffffff; border: 1px solid {BORD}; border-radius: 12px; padding: 0; text-align: left; font-weight: 500; }}
+#choix:hover {{ background: {PALE}; border-color: {BLEU2}; }}
+#choix:focus {{ border: 2px solid #6aa5ea; padding: 0; }}
+#titreaide {{ font-family: 'Syne'; font-weight: 800; font-size: 24px; color: {BLEU}; padding-bottom: 4px; }}
+#titrebloc {{ font-family: 'Syne'; font-weight: 700; font-size: 18px; color: {BLEU}; }}
+#menuaide {{ background: {PALE}; border: 0; border-right: 1px solid {BORD}; padding: 14px 8px; font-weight: 500; }}
+#menuaide::item {{ padding: 10px 12px; border-radius: 9px; margin: 2px 0; }}
+#menuaide::item:hover {{ background: {CLAIR}; }}
+#menuaide::item:selected {{ background: {BLEU}; color: #ffffff; }}
+#touche {{ background: #ffffff; border: 1px solid #b9cbe0; border-bottom: 2px solid #9fb4cc; border-radius: 6px; padding: 3px 9px; font-weight: 700; color: {BLEU}; }}
+#vignette {{ background: transparent; padding: 0; border-radius: 6px; }}
+#bulle {{ background: {BLEU}; border: 2px solid #ffffff; border-radius: 14px; }}
+#bulle QLabel {{ color: #ffffff; background: transparent; font-size: 15px; }}
+#bulle #bullen {{ color: #bcd3ee; font-size: 12px; font-weight: 700; }}
+#repli {{ background: transparent; text-align: left; padding: 2px 0; font-family: 'Syne'; font-weight: 700; font-size: 16px; color: {BLEU}; }}
+#repli:hover {{ color: {BLEU2}; }}
+#petite {{ color: {DOUX}; font-size: 13px; }}
+#recent {{ background: transparent; font-weight: 500; color: {BLEU2}; text-align: left; padding: 6px 8px; }}
+#recent:hover {{ background: {PALE}; }}
+QMenu {{ background: #ffffff; border: 1px solid {BORD}; padding: 6px; }}
+QMenu::item {{ padding: 8px 20px 8px 12px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {CLAIR}; }}
+QMenu::separator {{ height: 1px; background: {BORD}; margin: 5px 8px; }}
 QProgressBar {{ border: 0; border-radius: 5px; background: {CLAIR}; max-height: 10px; min-height: 10px; }}
 QProgressBar::chunk {{ background: {BLEU}; border-radius: 5px; }}
 QSlider {{ min-height: 22px; }}

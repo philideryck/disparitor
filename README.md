@@ -23,6 +23,9 @@ python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est 
 | `fenetre.py`, `vues.py`, `style.py` | écran, gestes, frise, lecture en fond |
 | `service.py` | programme de calcul séparé, arrêt et reprise |
 | `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture et écriture |
+| `guide.py`, `exemples.py` | guide pas à pas, aide illustrée, leçons, dépannage, vidéo d'exemple |
+| `incruste.py`, `rebouchage.py` | textes et étiquettes incrustés : recherche, reconnaissance, rebouchage |
+| `veille.py` | empêche la mise en veille pendant un calcul |
 | `logo.py` | logos de chaîne et titres incrustés : repérage, retrait par transparence |
 | `photo.py` | photos : orientation, transparence, profil de couleurs |
 
@@ -39,6 +42,14 @@ Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome 
 Logo de chaîne (application de bureau) : il est repéré à l'ouverture de la vidéo. Le bouton « Le sélectionner », ou un clic sur le logo, le prend en entier sur toute la vidéo. Un logo à demi transparent est retiré en rendant à l'image sa lumière et son contraste, sans rien inventer ; ses parties opaques sont rebouchées d'après les pixels voisins. Les moments où il disparaît ou s'estompe (publicité, générique) sont reconnus.
 
 Titre, générique, nom d'un invité, étiquette (application de bureau, version 3.0) : aller sur une image où le texte est affiché et l'entourer avec l'outil Cadre, ou cliquer dessus. L'application reconnaît seule qu'il s'agit d'une incrustation (elle reste exactement en place pendant que l'image vit derrière elle), trouve l'instant où elle apparaît et celui où elle disparaît, relève son tracé exact et règle le passage sur sa durée : aucune case à cocher. L'incrustation est rebouchée par l'IA à chaque image, d'après ce qui l'entoure : trait par trait pour un texte, avec un large pan de décor autour pour une étiquette pleine. Plusieurs incrustations se désignent l'une après l'autre : chacune devient un objet, le passage s'étend. Le code est dans `bureau/disparitor/incruste.py` (reconnaissance) et `rebouchage.py` (rebouchage).
+
+Nouveautés de la version 4.0 (application de bureau) :
+
+- « Chercher les textes » trouve les titres, les noms et les étiquettes d'un passage (cinq minutes à la fois). Chaque texte trouvé s'affiche avec sa vignette et ses horaires : on garde ceux qu'il faut effacer. Un texte trouvé en partie se complète au pinceau ou d'un second cadre.
+- « Essayer sur une seconde » montre le résultat avant le calcul complet et en estime la durée.
+- « Le résultat ne me plaît pas » : on dit ce qu'on voit, l'application revient à la sélection avec le bon réglage.
+- Guide pas à pas au-dessus de l'image, aide illustrée (`F1`), deux leçons pratiques sur des exemples fournis, fichiers récents.
+- L'ordinateur ne se met pas en veille pendant un calcul, et l'application prévient à la fin.
 
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
 

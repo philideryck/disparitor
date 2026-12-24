@@ -143,6 +143,24 @@ class _Moteur:
             return None
         return dict(a=r["a"], b=r["b"], permanent=r["permanent"], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)))
 
+    def textes(self, chemin, a, b, w, h, logos=()):
+        """Les textes et étiquettes affichés un moment entre a et b. Liste de {a, b, i, sur, encre, masque (w × h), vignette}.
+        logos : masques emballés des incrustations permanentes, à laisser de côté."""
+        import numpy as np
+        from . import image, incruste
+        self._video(chemin)
+        v, l = self.v, []
+        exclus = [image.redim_masque(deballer(m), v.w, v.h) for m in logos if m]
+        for r in incruste.reperer(v, a, b, lambda p: self.progres("textes", p), self.verifier, exclus):
+            e = min(1, 640 / max(v.w, v.h))
+            t = max(2, round(v.w * e)), max(2, round(v.h * e))
+            vue, m = image.redim(v.image(r["i"]), *t).astype(np.float32), image.redim_masque(r["encre"], *t) > 0
+            vue[~m] *= 0.5  # ce qui sera effacé ressort sur une image assombrie
+            vue[m] = vue[m] * 0.4 + np.float32([255, 74, 52]) * 0.6
+            l.append(dict(a=r["a"], b=r["b"], i=r["i"], sur=r["sur"], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)),
+                          vignette=vue.clip(0, 255).astype(np.uint8)))
+        return sorted(l, key=lambda r: r["a"])
+
     def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=(), incrustes=()):
         """incrustes[q] : None, ou (première image, dernière image, tracé emballé) si l'objet q est un texte ou une étiquette
         incrustés, reconnus par examiner."""
@@ -150,6 +168,10 @@ class _Moteur:
         self._video(chemin)
         if not any(m is not None for p in pistes for m in p):
             raise image.Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
+        elargi = max(0, marge - 11) * self.v.w / 1000  # au-delà de la marge habituelle, le tracé des textes s'élargit aussi (ombre portée)
+
+        def large(e):
+            return image.dilater(e, elargi) if elargi >= 1 else e
         # ce qui reste fixe à l'écran est retiré à part : on ne retrouve pas son décor en suivant la caméra
         logos, mobiles, textes = [], [], []
         for q, p in enumerate(pistes):
@@ -158,7 +180,7 @@ class _Moteur:
                 ia, ib, encre = max(a, ia), min(b, ib), deballer(encre)
                 if ia <= ib and encre is not None and encre.shape == (self.v.h, self.v.w):
                     # rebouchée d'après ce qui l'entoure, image par image : aucune autre image ne montre le décor qu'elle cache
-                    textes.append(rebouchage.Incrustation(self.v, encre, ia, ib, self.verifier))
+                    textes.append(rebouchage.Incrustation(self.v, large(encre), ia, ib, self.verifier))
                 continue
             if q < len(fixes) and fixes[q]:
                 m = None
@@ -179,7 +201,7 @@ class _Moteur:
                     except Exception:
                         r = None
                     ia, ib, encre = (max(a, r["a"]), min(b, r["b"]), r["encre"]) if r else (a, b, image.dilater(M, max(3, self.v.w / 380)))
-                    textes.append(rebouchage.Incrustation(self.v, encre, ia, ib, self.verifier))
+                    textes.append(rebouchage.Incrustation(self.v, large(encre), ia, ib, self.verifier))
                     continue
             mobiles.append(p)  # un objet de la scène, même immobile : son décor se retrouve dans les autres images
         pistes = mobiles

@@ -585,3 +585,103 @@ def test_incrustation_dans_la_fenetre(fenetre, clip_titre, tmp_path):
         assert np.abs(v.image(k).astype(int) - src.image(k)).mean() < 2.5
     v.fermer()
     src.fermer()
+
+
+# ---------- Version 4 : recherche des textes, essai rapide, guide, leçons ----------
+
+def test_textes_trouves_tout_seuls(clip_titre, clip):
+    from disparitor import incruste
+    (_, ot), (_, oe) = calque_titre()
+    v = V.Lecteur(clip_titre)
+    l = incruste.reperer(v, 0, NT - 1)
+    v.fermer()
+    # la recherche dit où et quand un texte s'affiche. Son tracé peut rester incomplet (ici, lettres énormes sur un décor très
+    # contrasté) : l'utilisateur le voit sur la vignette et le complète d'un cadre ou au pinceau
+    for o, (a, b), part in ((ot, TITRE, 0.35), (oe, ETIQ, 0.6)):
+        r = [r for r in l if r["encre"][o > 0.5].mean() > part]
+        assert len(r) == 1 and abs(r[0]["a"] - a) <= 1 and abs(r[0]["b"] - b) <= 1 and a <= r[0]["i"] <= b, [(x["a"], x["b"], x["zone"]) for x in l]
+    v = V.Lecteur(clip)
+    assert incruste.reperer(v, 0, N - 1) == []           # un objet qui passe devant un décor immobile n'est pas un texte
+    v.fermer()
+
+
+def test_recherche_essai_et_depannage(fenetre, clip_titre, monkeypatch):
+    from disparitor import guide as Gu
+    w = fenetre
+    ouvrir_clip(w, clip_titre)
+    monkeypatch.setattr(Gu.Trouvailles, "exec", lambda self: [c.setChecked(True) for c in self.cases])
+    w.chercher_textes()
+    attendre(lambda: not w.occupe and w.objet.cles, 300)
+    assert len(w.objets) >= 2 and all(w.incruste(o) for o in w.objets), w.messages
+    assert w.a <= TITRE[0] + 1 and w.b >= TITRE[1] - 1
+    # une retouche au pinceau complète le texte sans perdre sa durée, et s'annule
+    o = w.objet
+    inc, m = w.incruste(o), w.masque_de(o, w.i).copy()
+    m[:12, :12] = 1
+    w.p["outil"] = "pinceau"
+    w._peint(m, True)
+    neuf = w.incruste(o)
+    assert neuf and neuf is not inc and (neuf["a"], neuf["b"]) == (inc["a"], inc["b"]) and deballer(neuf["encre"])[:8, :8].all()
+    w.annuler()
+    assert w.incruste(o) is inc
+    # essai sur une seconde : un extrait, à ne pas enregistrer, qui donne la durée du reste
+    a, b = w.a, w.b
+    assert w.b_essayer.isEnabled() and w.duree_estimee() is None
+    w.essayer()
+    attendre(lambda: w.resultat and not w.occupe, 300)
+    r = w.resultat
+    assert r["essai"] and r["extrait"] and a <= r["a"] <= r["b"] <= b and r["b"] - r["a"] < 26 and w.duree_estimee() > 0
+    assert w.enregistrer() is False and not w.b_enregistrer.isVisible() and w.b_tout.isVisible() and "Tout effacer" in w.b_tout.text()
+    # « il reste un contour » : retour à la sélection avec une marge plus large
+    marge = w.p["margeVideo"]
+    w.corriger("lisere")
+    assert w.resultat is None and w.p["margeVideo"] == marge + 6 and w.incruste(o) and (w.a, w.b) == (a, b)
+    w.essayer()
+    attendre(lambda: w.resultat and not w.occupe, 300)
+    w.tout_effacer()
+    attendre(lambda: w.resultat and not w.resultat["essai"] and not w.occupe, 300)
+    assert not w.enregistre and w.b_enregistrer.isVisible()
+
+
+def test_guide_et_lecon(fenetre):
+    from disparitor import guide as Gu
+    w = fenetre
+    assert w.pages.currentIndex() == 0
+    w.apprendre("photo")
+    attendre(lambda: w.lecon)
+    l = w.lecon
+    assert w.fichier_exemple and l.k == 0 and l.isVisible() and not w.fil.isVisible()
+    w.cliquer(800, 930)
+    attendre(lambda: l.k == 1)
+    assert w.masque_de(w.objet, 0)[round(930 * w.mh / w.H), round(800 * w.mw / w.W)]
+    l.suite()
+    w.effacer()
+    attendre(lambda: l.k == 3)
+    w.c_comparer.setChecked(True)
+    attendre(lambda: l.k == 4)
+    l.suite()
+    l.suite()
+    assert w.lecon is None and w.fil.isVisible() and w.fil.p.k == 2
+    w.corriger("trop")                                   # la sélection revient, prête à être retouchée
+    assert w.objet.cles and w.p["outil"] == "gomme" and w.fil.p.k == 1
+    w._guide(False)
+    assert not w.fil.isVisible()
+    w.enregistre = True
+    for genre in ("photo", "video"):
+        Gu.Souci(w, genre)
+    assert Gu.Aide(w, w.demo).pages.count() == 7
+    w.apprendre("titre")                                 # la vidéo d'exemple s'ouvre et la leçon suit les gestes
+    attendre(lambda: w.lecon and w.type == "video")
+    w.aller(62)
+    attendre(lambda: w.lecon.k >= 2)
+    w.choisir_outil("rect")
+    attendre(lambda: w.lecon.k == 3)
+    m = np.zeros((w.mh, w.mw), np.uint8)
+    m[165:345, 110:850] = 1
+    w._peint(m, True)
+    attendre(lambda: w.lecon.k == 4)
+    inc = w.incruste(w.objet)
+    from disparitor import exemples
+    assert abs(inc["a"] - exemples.TITRE[0]) <= 1 and abs(inc["b"] - exemples.TITRE[1]) <= 1
+    assert w._lire_recents() == []                       # les exemples ne vont pas dans les fichiers récents
+    w.lecon.fermer()

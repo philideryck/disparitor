@@ -225,3 +225,191 @@ def examiner(v, i0, masque, progres=lambda p: None, verifier=lambda: None):
     tout[z] = I.dilater(encre, max(3, v.w / 380))
     return dict(a=int(a), b=int(b), encre=tout, permanent=bool(b - a + 1 > 0.9 * n and n > 60 * ips))
 
+
+
+# ---------- Recherche automatique ----------
+
+PAS = 5         # images lues par seconde pour la recherche
+TENUE = 5       # un contour doit tenir en place sur autant d'intervalles (une seconde) pour être retenu
+FORT = 9.0
+
+
+def _net(img, l):
+    gx, gy = _pentes(cv2.resize(img, (l, max(2, round(img.shape[0] * l / img.shape[1]))), interpolation=cv2.INTER_AREA) if img.shape[1] > l else img)
+    return gx, gy, np.hypot(gx, gy)
+
+
+def _pareils(p, q):
+    n, m = p[2], q[2]
+    return (n > FORT) & (m > FORT) & (p[0] * q[0] + p[1] * q[1] > 0.9 * n * m) & (np.minimum(n, m) > 0.6 * np.maximum(n, m))
+
+
+def _blocs(tient, p):
+    """Les pavés de texte parmi les contours qui ont tenu : des traits serrés, dans toutes les directions."""
+    h, w = tient.shape
+    f = cv2.boxFilter((p[2] > FORT).astype(np.float32), -1, (15, 15))
+    brut = tient
+    tient = tient & (cv2.boxFilter(tient.astype(np.float32), -1, (15, 15)) > 0.62 * np.maximum(f, 1e-3))  # le décor ne tient que par bribes
+    n, l, s, _ = cv2.connectedComponentsWithStats(tient.astype(np.uint8), connectivity=8)
+    garde = np.zeros(n, bool)
+    garde[1:] = s[1:, 4] >= 10
+    tient = garde[l]
+    r = max(2, round(w * 0.012))
+    dense = (cv2.boxFilter(tient.astype(np.float32), -1, (4 * r + 1, 2 * r + 1)) > 0.13).astype(np.uint8)
+    n, l, s, _ = cv2.connectedComponentsWithStats(dense, connectivity=8)
+    blocs = []
+    for k in range(1, n):
+        x, y, bw, bh, _ = s[k]
+        z = np.s_[y:y + bh, x:x + bw]
+        t = tient[z] & (l[z] == k)
+        c = I.cadre(t.astype(np.uint8))
+        if c is None or t.sum() < 0.7 * w or c[2] < 0.03 * w or c[3] < 0.016 * h or c[2] > 0.92 * w or c[3] > 0.6 * h:
+            continue
+        gx, gy = np.abs(p[0][z][t]).sum(), np.abs(p[1][z][t]).sum()
+        if min(gx, gy) < 0.3 * max(gx, gy):
+            continue  # des lignes toutes parallèles : une étagère, un store, le bord d'une bande noire
+        b = np.s_[y + c[1]:y + c[1] + c[3], x + c[0]:x + c[0] + c[2]]
+        tenue = brut[b].sum() / max(1, (p[2][b] > FORT).sum())
+        sur = t.sum() > 2 * w and tenue > 0.55 and float(np.median(p[2][z][t])) > 28
+        blocs.append((x + c[0], y + c[1], x + c[0] + c[2], y + c[1] + c[3], int(t.sum()), bool(sur)))
+    return blocs
+
+
+def _elargir(c, tenus, fois):
+    """Complète un pavé avec les lettres de la même ligne que le décor a gênées par moments. tenus : nombre de fois où chaque
+    contour a tenu pendant la vie du pavé (vue `fois` fois)."""
+    h, w = tenus.shape
+    t = (tenus >= max(1, 0.6 * fois)).astype(np.uint8)
+    n, l, s, _ = cv2.connectedComponentsWithStats(t, connectivity=8)
+    garde = np.zeros(n, bool)
+    garde[1:] = s[1:, 4] >= 8
+    t = garde[l].astype(np.float32)
+    x0, y0, x1, y1 = c[:4]
+    if y1 - y0 > 0.16 * h:
+        return c  # une étiquette ou plusieurs lignes : le décor voisin serait pris avec
+    marge = 0.3 * (y1 - y0)
+    r = max(2, round(w * 0.012))
+    haut, bas = max(0, round(y0 - marge)), min(h, round(y1 + marge))
+    n, _, s, _ = cv2.connectedComponentsWithStats((cv2.boxFilter(t, -1, (2 * r + 1, r + 1)) > 0.12).astype(np.uint8), connectivity=8)
+    suites = [(x, y, x + bw, y + bh) for x, y, bw, bh, _ in s[1:] if y >= haut and y + bh <= bas and bw < 0.4 * w]
+    ecart = max(2.5 * r, 0.6 * (y1 - y0))  # entre deux lettres ou deux mots, l'espace suit la taille du texte
+    change = True
+    while change:
+        change = False
+        for q in suites:
+            if (q[0] < x0 or q[2] > x1) and q[0] - ecart < x1 and x0 < q[2] + ecart and min(q[3], y1) - max(q[1], y0) > 0.5 * (q[3] - q[1]):
+                x0, x1, change = min(x0, q[0]), max(x1, q[2]), True
+    return (x0, y0, x1, y1) + tuple(c[4:]) if x1 - x0 < 0.92 * w else c
+
+
+def _part_commune(p, q):
+    c = max(0, min(p[2], q[2]) - max(p[0], q[0])) * max(0, min(p[3], q[3]) - max(p[1], q[1]))
+    return c / max(1, min((p[2] - p[0]) * (p[3] - p[1]), (q[2] - q[0]) * (q[3] - q[1])))
+
+
+def _candidats(v, a, b, progres, verifier, exclus, cote=960):
+    """Première lecture, rapide : les endroits où des contours serrés restent en place une seconde. Liste de (image, zone, sûr)."""
+    pas = max(1, round(v.ips / PAS))
+    l = min(cote, v.w)
+    e = v.w / l
+    fen, accords, pistes, tenus, larges = [], [], [], {}, {}
+    interdit = None
+    for i, img in v.images(a, b, cote if v.w >= v.h else None):
+        if (i - a) % pas:
+            continue
+        verifier()
+        progres((i - a + 1) / (b - a + 1))
+        p = _net(img, l)
+        if fen:
+            accords.append(_pareils(fen[-1][1], p))
+        fen.append((i, p))
+        if len(fen) <= TENUE:
+            continue
+        if interdit is None:
+            interdit = np.zeros(p[2].shape, bool)
+            for m in exclus:
+                interdit |= I.dilater(I.redim_masque(m, l, p[2].shape[0]), 4) > 0
+        tient = _pareils(fen[0][1], p) & ~interdit
+        for x in accords:
+            tient &= x
+        milieu, q = fen[TENUE // 2]
+        court = accords[TENUE // 2] & ~interdit  # ce qui a tenu d'une image lue à la suivante : moins exigeant, pour compléter les lignes
+        for c in _blocs(tient, q):
+            suite = next((t for t in pistes if 0 < milieu - t[-1][0] <= 2 * pas and _part_commune(t[-1][1], c) > 0.5), None)
+            if suite is None:
+                pistes.append([(milieu, c)])
+                tenus[id(pistes[-1])] = court.astype(np.uint16)
+            else:
+                suite.append((milieu, c))
+                tenus[id(suite)] += court
+        for t in pistes:
+            if id(t) in tenus and milieu - t[-1][0] > 2 * pas:  # ce texte a disparu
+                larges[id(t)] = _elargir(max(t, key=lambda x: x[1][4])[1], tenus.pop(id(t)), len(t))
+        del fen[0], accords[0]
+    trouves = []
+    for t in pistes:
+        i, c = max(t, key=lambda x: x[1][4])
+        c = larges[id(t)] if id(t) in larges else _elargir(c, tenus[id(t)], len(t))
+        trouves.append([t[0][0], t[-1][0], i, list(c)])
+    # deux lignes voisines affichées ensemble ne font qu'un texte
+    fini = False
+    while not fini:
+        fini = True
+        for x in trouves:
+            for y in trouves:
+                g = 0.05 * v.h / e
+                if x is not y and abs(x[0] - y[0]) <= pas and abs(x[1] - y[1]) <= pas and x[0] <= y[2] <= x[1] and \
+                        x[3][0] - g < y[3][2] and y[3][0] - g < x[3][2] and x[3][1] - g < y[3][3] and y[3][1] - g < x[3][3]:
+                    c, d = x[3], y[3]
+                    x[2] = x[2] if c[4] >= d[4] else y[2]
+                    x[3] = [min(c[0], d[0]), min(c[1], d[1]), max(c[2], d[2]), max(c[3], d[3]), c[4] + d[4], c[5] or d[5]]
+                    trouves.remove(y)
+                    fini = False
+                    break
+            if not fini:
+                break
+    return [(i, tuple(k * e for k in c[:4]), c[5]) for _, _, i, c in sorted(trouves, key=lambda t: t[0])]
+
+
+def _fondre(textes, v):
+    """Deux morceaux d'un même texte (affichés aux mêmes images, côte à côte) n'en font qu'un."""
+    tol, g = 0.3 * v.ips, 0.08 * v.w
+    sortie = []
+    for r in textes:
+        x = r["zone"]
+        for q in sortie:
+            y = q["zone"]
+            hx, hy = x[3] - x[1], y[3] - y[1]
+            if min(hx, hy) > 0.75 * max(hx, hy) and abs(r["a"] - q["a"]) <= tol and abs(r["b"] - q["b"]) <= tol and x[0] - g < y[2] and y[0] - g < x[2] and x[1] - g / 2 < y[3] and y[1] - g / 2 < x[3]:
+                q["encre"] = np.maximum(q["encre"], r["encre"])
+                q["a"], q["b"], q["sur"] = min(q["a"], r["a"]), max(q["b"], r["b"]), q["sur"] or r["sur"]
+                q["zone"] = (min(x[0], y[0]), min(x[1], y[1]), max(x[2], y[2]), max(x[3], y[3]))
+                break
+        else:
+            sortie.append(r)
+    return sortie
+
+
+def reperer(v, a, b, progres=lambda p: None, verifier=lambda: None, exclus=()):
+    """Cherche tout seul les textes et étiquettes affichés un moment entre les images a et b. Chacun est ensuite examiné comme
+    s'il avait été encadré à la main. Renvoie les résultats d'`examiner`, avec i (l'image où le texte se voit bien), zone et
+    sur (faux : c'est peut-être un morceau de décor). exclus : masques à laisser de côté (logos permanents)."""
+    cands = _candidats(v, a, b, lambda p: progres(0.4 * p), verifier, exclus)
+    pris = []
+    for k, (i, c, sur) in enumerate(cands):
+        verifier()
+        progres(0.4 + 0.6 * k / len(cands))
+        if any(r["a"] <= i <= r["b"] and r["encre"][int(c[1]):int(c[3]) + 1, int(c[0]):int(c[2]) + 1].mean() > 0.25 for r in pris):
+            continue  # déjà compris dans un texte trouvé
+        g = max(6, 0.06 * max(c[2] - c[0], c[3] - c[1]))
+        z = [max(0, int(c[0] - g)), max(0, int(c[1] - g)), min(v.w, int(c[2] + g)), min(v.h, int(c[3] + g))]
+        m = np.zeros((v.h, v.w), np.uint8)
+        m[z[1]:z[3], z[0]:z[2]] = 1
+        r = examiner(v, i, m, verifier=verifier)
+        if r is None or r["permanent"]:
+            continue
+        r["encre"] = (r["encre"] > 0).astype(np.uint8)
+        r["i"], r["zone"], r["sur"] = i, c, sur
+        pris.append(r)
+    progres(1)
+    return _fondre(pris, v)
