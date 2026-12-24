@@ -9,14 +9,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__
 from . import photo as Ph
 from . import style as St
+from .guide import POURQUOI, Etapes, Fiche, Guide, Visite
 from .image import Refus, redim, redim_masque
 from .service import Service, deballer
 from .video import MAX_IMAGES
@@ -26,12 +27,13 @@ VIDEOS = "mp4 mov m4v mkv webm avi mts m2ts ts wmv mpg mpeg 3gp flv".split()
 OUTILS = [("clic", "Clic", "S", "Clic : l'objet sous la souris est reconnu"), ("pinceau", "Pinceau", "B", "Pinceau : peindre la zone à effacer"),
           ("gomme", "Gomme", "E", "Gomme : retirer une partie de la sélection"), ("rect", "Cadre", "R", "Cadre : tout effacer dans un rectangle. Dans une vidéo, un titre ou une étiquette encadrés sont reconnus tout seuls"),
           ("lasso", "Lasso", "L", "Lasso : entourer à main levée"), ("main", "Déplacer", "H", "Déplacer la vue")]
-AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer", "gomme": "La gomme corrige une sélection existante",
+AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "Peignez l'objet à effacer",
+         "gomme": "Rien à gommer ici : désignez d'abord l'objet avec Clic, Pinceau, Cadre ou Lasso",
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
 ETAPES = {"lecture": "Lecture du passage", "suivi": "Suivi de l'objet", "camera": "Analyse du mouvement de la caméra", "fond": "Reconstruction du décor",
           "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor", "retour": "Suivi de l'objet vers le début du passage",
           "rendu": "Reconstruction du décor et écriture de la vidéo", "logo": "Étude du logo"}
-DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True}
+DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True, "explications": True}
 
 
 def touche(t):
@@ -215,7 +217,14 @@ class Fenetre(QMainWindow):
         self.i = self.a = self.b = self.version = self.modifie = 0
         self.ts, self.q_brut, self.q_avant, self.candidats, self.enregistre = [0.0], None, None, None, True
         self.attentes, self.chutes, self.travail_num = {}, [], None
+        self.guide = self.visite = None
+        self.debut_travail = 0.0
         self._construire()
+        g = self.reglages.value("geometrie")
+        if g:
+            self.restoreGeometry(g)
+        self._expliquer(self.p["explications"])
+        self._montrer_recents()
         pont = self.pont = Pont()
         pont.recu.connect(self._recevoir, Qt.QueuedConnection)
 
@@ -259,8 +268,12 @@ class Fenetre(QMainWindow):
         self.l_fichier.setObjectName("fichier")
         self.b_annuler, self.b_refaire = outil("annuler", f"Annuler ({touche('Z')})", self.annuler), outil("refaire", f"Rétablir ({touche('Maj+Z')})", self.refaire)
         self.b_ouvrir = bouton("Ouvrir un fichier", clic=self.choisir)
-        for w in (m, self.l_fichier, self.b_annuler, self.b_refaire, self.b_ouvrir):
+        self.etapes = Etapes()
+        self.etapes.choisie.connect(lambda: self.ouvrir_guide(0))
+        self.b_guide = bouton("Guide", clic=self.ouvrir_guide, bulle="Premiers pas, recettes, dépannage et raccourcis (F1 ou ?)", ic="aide")
+        for w in (m, self.l_fichier, self.etapes, self.b_annuler, self.b_refaire, self.b_ouvrir, self.b_guide):
             l.addWidget(w)
+        l.setSpacing(10)
         return f
 
     def _accueil(self):
@@ -288,10 +301,36 @@ class Fenetre(QMainWindow):
         dl.addStretch()
         n = QLabel(f"Tout se passe sur votre ordinateur : vos fichiers ne sont envoyés nulle part. Version {__version__}.", objectName="discret",
                    wordWrap=True)
+        pas = QHBoxLayout()
+        pas.setSpacing(20)
+        for k, x in enumerate(("Ouvrez une photo\nou une vidéo", "Montrez ce\nqui gêne", "Effacez, vérifiez,\nenregistrez"), 1):
+            h = QHBoxLayout()
+            h.setSpacing(9)
+            c = QLabel(str(k), objectName="pastille", alignment=Qt.AlignCenter)
+            c.setFixedSize(26, 26)
+            h.addWidget(c)
+            h.addWidget(QLabel(x, objectName="pasTexte"))
+            pas.addLayout(h)
+        pas.addStretch()
+        liens = QHBoxLayout()
+        liens.setSpacing(24)
+        self.b_visite = bouton("Visite guidée (1 minute)", "lien" if self.reglages.value("visite", False, bool) else "petit", self.visiter,
+                               "Ouvre la photo d'exemple et montre où tout se trouve")
+        for w in (bouton("Essayer avec un exemple", "lien", self.exemple), self.b_visite, bouton("Ouvrir le guide", "lien", self.ouvrir_guide)):
+            liens.addWidget(w, 0, Qt.AlignVCenter)
+        liens.addStretch()
+        self.g_recents = QWidget()
+        self.l_recents = QVBoxLayout(self.g_recents)
+        self.l_recents.setContentsMargins(0, 4, 0, 0)
+        self.l_recents.setSpacing(0)
         g.addStretch()
-        for w in (t, i, d, n):
-            g.addWidget(w)
-        g.addWidget(bouton("Essayer avec un exemple", "lien", self.exemple), 0, Qt.AlignLeft)
+        g.addWidget(t)
+        g.addWidget(i)
+        g.addLayout(pas)
+        g.addWidget(d)
+        g.addWidget(n)
+        g.addLayout(liens)
+        g.addWidget(self.g_recents)
         g.addStretch()
         self.demo = Demo()
         l.addLayout(g, 10)
@@ -318,6 +357,7 @@ class Fenetre(QMainWindow):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=0, k=k: self.choisir_outil(k))
+            b.installEventFilter(self)
             grp.addButton(b)
             ol.addWidget(b)
             self.b_outils[k] = b
@@ -326,6 +366,17 @@ class Fenetre(QMainWindow):
         # scène
         m = QVBoxLayout()
         m.setSpacing(0)
+        self.f_consigne = c = QFrame(objectName="consigne")
+        c.setFixedHeight(54)
+        cl = QHBoxLayout(c)
+        cl.setContentsMargins(14, 5, 14, 5)
+        cl.setSpacing(12)
+        self.l_num, self.l_consigne = QLabel(objectName="etapeNum"), QLabel(wordWrap=True)
+        self.l_consigne.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # un long texte n'élargit jamais la fenêtre
+        self.l_consigne.setAccessibleName("Consigne")
+        cl.addWidget(self.l_num, 0, Qt.AlignVCenter)
+        cl.addWidget(self.l_consigne, 1)
+        m.addWidget(c)
         self.toile = Toile()
         self.toile.clic.connect(self.cliquer)
         self.toile.encadre.connect(self.encadrer)
@@ -336,6 +387,10 @@ class Fenetre(QMainWindow):
         l.addLayout(m, 1)
         self._flottants()
         l.addWidget(self._panneau())
+        self.fiche = Fiche(f)
+        self.t_fiche = QTimer(self, singleShot=True, interval=450)  # la souris s'attarde sur un outil : sa fiche s'ouvre
+        self.t_fiche.timeout.connect(lambda: self._montrer_fiche(self.survol))
+        self.survol = None
         return f
 
     def _flottants(self):
@@ -382,8 +437,11 @@ class Fenetre(QMainWindow):
         self.barre = QProgressBar(textVisible=False)
         self.barre.setAccessibleName("Avancement")
         self.l_detail = QLabel(objectName="discret")
+        self.l_pourquoi = QLabel(objectName="note", wordWrap=True)
+        self.l_pourquoi.setMinimumHeight(34)
+        self.l_pourquoi.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.b_arreter = bouton("Arrêter", clic=self.arreter, bulle="Échap")
-        for q in (self.l_apercu, self.l_etape, self.barre, self.l_detail, self.b_arreter):
+        for q in (self.l_apercu, self.l_etape, self.barre, self.l_detail, self.l_pourquoi, self.b_arreter):
             wl.addWidget(q)
         for q in (t, a, w):
             q.hide()
@@ -441,14 +499,26 @@ class Fenetre(QMainWindow):
         w = QWidget(objectName="page")
         s.setWidget(w)
         l = QVBoxLayout(w)
-        l.setContentsMargins(18, 16, 18, 16)
-        l.setSpacing(22)
+        l.setContentsMargins(18, 14, 18, 12)
+        l.setSpacing(17)
+
+        def conseil(w, texte=""):
+            """Un réglage et, juste dessous, une ligne qui dit à quoi il sert."""
+            g, n = QWidget(), QLabel(texte, objectName="note", wordWrap=True)
+            k = QVBoxLayout(g)
+            k.setContentsMargins(0, 0, 0, 0)
+            k.setSpacing(3)
+            k.addWidget(w)
+            k.addWidget(n)
+            self.conseils.append(n)
+            return g, n
+        self.conseils = []
 
         def bloc(nom, *enfants):
             g = QWidget()
             k = QVBoxLayout(g)
             k.setContentsMargins(0, 0, 0, 0)
-            k.setSpacing(10)
+            k.setSpacing(9)
             k.addWidget(titre(nom))
             for e in enfants:
                 k.addWidget(e) if isinstance(e, QWidget) else k.addLayout(e)
@@ -464,7 +534,8 @@ class Fenetre(QMainWindow):
         self.s_mouvement.layout().setStretch(1, 2)
         self.s_mouvement.change.connect(self._mouvement)
         self.b_suivre = bouton("Vérifier le suivi", clic=self.verifier_suivi, bulle="Suit l'objet sans rien effacer, pour contrôler la zone colorée avant de lancer")
-        self.g_objets = bloc("Objets à effacer", self.liste, self.b_objet, self.s_mouvement, self.b_suivre)
+        g_mouvement, self.n_mouvement = conseil(self.s_mouvement)
+        self.g_objets = bloc("Objets à effacer", self.liste, self.b_objet, g_mouvement, self.b_suivre)
         # réglages
         self.c_taille = Curseur("Taille du pinceau", 4, 200, " px")
         self.c_taille.change.connect(lambda x: self._regler("taille", x))
@@ -476,24 +547,29 @@ class Fenetre(QMainWindow):
         self.c_change = QCheckBox("Le décor change sans arrêt")
         self.c_change.setToolTip("À cocher pour l'eau, la foule ou un écran : chaque image est alors reconstruite seule")
         self.b_vider = bouton("Vider la sélection", "lien", self.vider)
-        self.g_reglages = bloc("Réglages", self.c_taille, self.c_marge, QLabel("Qualité"), self.s_qualite, self.c_change, self.b_vider)
+        g_marge, _ = conseil(self.c_marge, "À augmenter s'il reste un liseré ou une ombre.")
+        g_qualite, self.n_qualite = conseil(self.s_qualite)
+        self.g_reglages = bloc("Réglages", self.c_taille, g_marge, QLabel("Qualité"), g_qualite, self.c_change, self.b_vider)
         # fichier final
         self.s_sortie = Segment([("tout", "Vidéo entière"), ("passage", "Passage seul")], "Vidéo à enregistrer")
         self.s_sortie.change.connect(lambda x: (self._regler("sortie", x), self._barre_temps()))
         self.c_son = QCheckBox("Garder le son", checked=self.p["son"])
         self.c_son.toggled.connect(lambda x: self._regler("son", x))
         self.l_sortie = QLabel(objectName="discret", wordWrap=True)
-        self.g_sortie = bloc("Fichier final", self.s_sortie, self.l_sortie, self.c_son)
+        g_sortie, self.n_sortie = conseil(self.s_sortie)
+        self.g_sortie = bloc("Fichier final", g_sortie, self.l_sortie, self.c_son)
         # résultat
         self.l_resultat = QLabel(wordWrap=True)
         self.b_retour = bouton("Revenir à la sélection", clic=self.retour)
         self.b_lecteur = bouton("Ouvrir dans le lecteur vidéo", clic=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.resultat["chemin"]))),
                                 bulle="Pour écouter le résultat avec le son")
-        self.g_resultat = bloc("Résultat", self.l_resultat, self.b_lecteur, self.b_retour)
+        self.g_resultat = bloc("Résultat", self.l_resultat, self.b_lecteur, self.b_retour,
+                               bouton("Le résultat ne convient pas ?", "lien", lambda: self.ouvrir_guide(3)))
         l.addStretch()
         v.addWidget(s, 1)
+        self.defilant = s
         # pied
-        p = QFrame(objectName="pied")
+        self.f_pied = p = QFrame(objectName="pied")
         pl = QVBoxLayout(p)
         pl.setContentsMargins(18, 14, 18, 16)
         pl.setSpacing(10)
@@ -507,8 +583,22 @@ class Fenetre(QMainWindow):
         return f
 
     def eventFilter(self, o, e):
-        if o is self.toile and e.type() == e.Type.Resize:
-            self._placer()
+        t = e.type()
+        if "fiche" not in self.__dict__:  # la fenêtre est encore en construction
+            return False
+        if o is self.toile:
+            if t == e.Type.Resize:
+                self.f_consigne.setFixedHeight(54 if o.width() >= 700 else 72)  # fenêtre étroite : la consigne tient sur trois lignes
+                self._placer()
+            elif t == e.Type.MouseButtonPress:
+                self.fiche.hide()  # le geste commence : la fiche de l'outil s'efface
+        elif t == e.Type.Enter:
+            self.survol = next((k for k, b in self.b_outils.items() if b is o), None)
+            self.t_fiche.start()
+        elif t == e.Type.Leave:
+            self.t_fiche.stop()
+            if not self.fiche.minuteur.isActive():
+                self.fiche.hide()
         return super().eventFilter(o, e)
 
     def _placer(self):
@@ -591,6 +681,9 @@ class Fenetre(QMainWindow):
         self.f_annonce.hide()
         self.l_etape.setText(nom)
         self.l_detail.setText(" ")
+        self.l_pourquoi.setText("")
+        self.debut_travail = time.monotonic()
+        self.fiche.hide()
         self.l_apercu.hide()
         self.barre.setRange(0, 0)
         self.b_arreter.setEnabled(True)
@@ -604,12 +697,15 @@ class Fenetre(QMainWindow):
 
     def _progres(self, etape, part, restant):
         self.l_etape.setText(ETAPES.get(etape, etape))
+        self.l_pourquoi.setText(POURQUOI.get(etape, ""))
         self.barre.setRange(0, 1000)
         self.barre.setValue(round(part * 1000))
         if self.b_arreter.isEnabled():
             self.l_detail.setText(f"{round(part * 100)} %" + (f", encore {duree(restant)} environ" if restant and restant > 1 else ""))
 
     def _fin_travail(self):
+        if self.occupe and time.monotonic() - self.debut_travail > 20:
+            QApplication.alert(self)  # un long calcul vient de finir : la fenêtre se signale si l'on regardait ailleurs
         self.occupe, self.travail_num = False, None
         self.garde.stop()
         self.f_travail.hide()
@@ -714,6 +810,10 @@ class Fenetre(QMainWindow):
     def _remettre(self, genre, nom, chemin, w, h):
         self.pause()
         self._fermer_video()
+        if self.visite:
+            self.visite.finir()
+        self.fiche.hide()
+        self._noter_recent(chemin)
         self.type, self.nom, self.chemin, self.W, self.H = genre, nom, chemin, w, h
         e = min(1, (1600 if genre == "image" else 960) / max(w, h))
         self.mw, self.mh = max(2, round(w * e)), max(2, round(h * e))
@@ -862,6 +962,8 @@ class Fenetre(QMainWindow):
             self.type, self.modifie, self.resultat, self.enregistre = None, 0, None, True
             self.photo = self.q_brut = self.q_avant = None
             self.l_fichier.mettre("")
+            self.fiche.hide()
+            self._montrer_recents()
             self.pages.setCurrentIndex(0)
             self.actualiser()
 
@@ -915,6 +1017,8 @@ class Fenetre(QMainWindow):
         self._barre_temps(True)
         self.refaire_calques()
         if not self.lecture:
+            if self.p["outil"] == "gomme":
+                self._aider(None)  # d'une image à l'autre, il y a ou non de quoi gommer
             self.anticipe.start()
 
     def _barre_temps(self, suivre=False):
@@ -1046,7 +1150,19 @@ class Fenetre(QMainWindow):
     def _peint(self, m, fini):
         if fini:
             o, i = self.objet, self.i
-            if self.type != "video" or self.p["outil"] not in ("rect", "lasso") or self.cherche or self.occupe or m is None:
+            if m is None:
+                return self.refaire_calques()
+            if self.p["outil"] in ("pinceau", "gomme"):
+                vu = self.masque_de(o, i)
+                if not m.any() if vu is None else np.array_equal(m, vu):  # le trait n'a rien changé : rien à retenir ni à annuler
+                    self.refaire_calques()
+                    if self.p["outil"] == "gomme" and not m.any():
+                        self.annoncer("Il n'y a rien à gommer sur cette image : la gomme ne fait que retoucher la zone colorée. "
+                                      "Désignez d'abord ce qu'il faut effacer.", 12000,
+                                      ("Prendre le pinceau", lambda: self.choisir_outil("pinceau")))
+                    return
+                return self._retoucher(m.copy())
+            if self.type != "video" or self.p["outil"] not in ("rect", "lasso") or self.cherche or self.occupe:
                 return self.poser(m.copy())
             # un cadre ou un lasso sur une vidéo : s'il entoure un texte ou une étiquette incrustés, ils sont reconnus
             import cv2
@@ -1064,6 +1180,23 @@ class Fenetre(QMainWindow):
         o = self.objet
         if m is not None:
             self.toile.calques = [teinter(x, y.couleur) for y in self.objets if (x := m if y is o else self.masque_de(y, self.i)) is not None and x.any()]
+
+    def _retoucher(self, m):
+        """Pose une sélection retouchée à la main (gomme, pinceau, clic sur une zone déjà choisie). Entièrement retirée de l'image,
+        elle n'y est plus désignée ; elle n'y reste, vide, que si l'objet est connu par ailleurs (suivi, objet fixe désigné sur une
+        autre image) : elle dit alors « il n'est pas là »."""
+        o, i = self.objet, self.i
+        if m.any():
+            return self.poser(m)
+        ailleurs = any(x.any() for k, x in o.cles.items() if k != i)
+        if ailleurs and self.type == "video" and (o.piste or o.fixe):
+            return self.poser(m)
+        if ailleurs or not set(o.cles) - {i}:
+            return self.poser(None)
+        # il ne restait d'autre que des images vides : l'objet n'est plus désigné nulle part
+        self._pousser(("cles", o.id, i, dict(o.cles), {}))
+        o.cles = {}
+        self._appliquer(o, i, None)
 
     def poser(self, m, avant=...):
         o = self.objet
@@ -1096,13 +1229,16 @@ class Fenetre(QMainWindow):
         e = de.pop()
         vers.append(e)
         self.f_tailles.hide()
-        if e[0] == "sel":
+        if e[0] in ("sel", "cles"):
             _, ido, i, x, y = e
             o = next((o for o in self.objets if o.id == ido), None)
             if o:
                 self.actif = self.objets.index(o)
                 if i != self.i:
                     self.aller(i)
+                if e[0] == "cles":  # toutes les images de l'objet d'un coup
+                    o.cles = dict(x if avant else y)
+                    x = y = o.cles.get(i)
                 self._appliquer(o, i, x if avant else y)
         else:
             _, x, y, a, b, m = e
@@ -1184,7 +1320,7 @@ class Fenetre(QMainWindow):
             _, l = cv2.connectedComponents(m, connectivity=4)
             n = (m & (l != l[v, u])).astype(np.uint8)
             self.f_tailles.hide()
-            return self.poser(n if n.any() or self.type == "video" and self.objet.piste else None)
+            return self._retoucher(n)
         for l in self.logos:  # un logo incrusté se prend en entier : le contour automatique n'y verrait que le décor derrière lui
             if l[v, u]:
                 if self.objet.cles and not self.objet.fixe:
@@ -1448,6 +1584,7 @@ class Fenetre(QMainWindow):
         finally:
             QGuiApplication.restoreOverrideCursor()
         self.enregistre = True
+        self.actualiser()
         self.annoncer(f"{f.name} est enregistré.", 12000, ("Afficher le fichier", lambda: montrer_dans_dossier(f)))
         return True
 
@@ -1464,6 +1601,8 @@ class Fenetre(QMainWindow):
         self.f_tailles.hide()
         self._regler("outil", k)
         self.actualiser()
+        self.t_fiche.stop()  # l'outil vient d'être choisi : sa fiche ne revient pas tant que la souris reste dessus
+        self._montrer_fiche(k, True)
 
     def actualiser(self):
         v, occ, r = self.type == "video", self.occupe, self.resultat
@@ -1473,6 +1612,7 @@ class Fenetre(QMainWindow):
             b.setVisible(bool(self.type))
         self.b_ouvrir.setVisible(bool(self.type))
         self.b_ouvrir.setEnabled(not occ)
+        self.etapes.setVisible(bool(self.type))
         if not self.type:
             return
         for k, b in self.b_outils.items():
@@ -1491,18 +1631,179 @@ class Fenetre(QMainWindow):
         self.s_sortie.mettre(self.p["sortie"])
         self.b_effacer.setText("Effacer dans la vidéo" if v else "Effacer")
         self.b_effacer.setEnabled(sel and not occ and not self.cherche)
+        self.b_effacer.setToolTip("Entrée" if sel else "Rien n'est encore désigné : montrez d'abord, sur l'image, ce qu'il faut effacer")
+        expl = self.p["explications"]
+        self.f_consigne.setVisible(expl)
+        self.l_pourquoi.setVisible(expl)
+        for n in self.conseils:
+            n.setVisible(expl)
+        self.n_qualite.setText("Le plus beau rendu. Plus long à calculer." if self.p["qualite"] == "soigne" else "Pour un essai : plus rapide, rendu moins fin.")
+        self.n_sortie.setText("Seulement l'extrait entre les poignées rouges." if self.p["sortie"] == "passage" else "Le film complet, avec le passage corrigé.")
         self.b_enregistrer.setText("Enregistrer la vidéo…" if v else "Enregistrer la photo…")
         if v:
             self.c_son.setEnabled(self.a_son)
             self.c_son.setText("Garder le son" if self.a_son else "Cette vidéo n'a pas de son")
             self.s_mouvement.mettre("fixe" if self.objet.fixe else "suivi")
+            self.n_mouvement.setText("Collé à l'écran : logo, date, titre." if self.objet.fixe else "Suivi d'image en image : passant, voiture…")
             self.b_suivre.setVisible(any(not o.fixe for o in self.objets))
             self.b_suivre.setEnabled(sel)
             self.b_lire.setIcon(St.icone("pause" if self.lecture else "lire", "#ffffff"))
             self._lister()
             self._barre_temps()
         self._aider(sel)
+        self._guider(sel)
         self.afficher()
+
+    # ---------- Ce qui guide : étapes, consigne, fiches, visite, guide ----------
+
+    def _guider(self, sel):
+        """Le fil des étapes et la consigne du moment : où l'on en est, et ce qu'il y a à faire maintenant."""
+        v, r, o = self.type == "video", self.resultat, self.objet
+        if self.occupe:
+            e, t = 1, "Calcul en cours : son avancement s'affiche au milieu de l'image. La touche Échap l'arrête sans rien perdre de votre sélection."
+        elif r:
+            e, t = (4, "Vidéo enregistrée, et l'original est intact. « Revenir à la sélection » permet d'effacer autre chose dans cette vidéo.") if self.enregistre else \
+                (2, "Lancez la lecture et faites glisser la ligne blanche : l'avant est à gauche, l'après à droite. Si le résultat vous convient, enregistrez la vidéo.")
+        elif self.cherche:
+            e, t = 0, "Un instant : " + ("j'examine la zone, pour savoir si c'est un texte incrusté ou un objet de la scène." if self.examen
+                                         else "je cherche le contour de ce que vous avez montré.")
+        elif sel and not v:
+            e, t = 1, "Les hachures montrent ce qui va disparaître. Retouchez-les au pinceau ou à la gomme si besoin, puis cliquez sur « Effacer »."
+        elif sel:
+            e = 1
+            if not any(m.any() for m in o.cles.values()):
+                e, t = 0, f"{o.nom} n'est pas encore désigné : montrez-le sur l'image, ou retirez-le de la liste avec sa croix."
+            elif self.incruste(o):
+                t = "Texte incrusté reconnu : son tracé et sa durée sont déjà réglés. Il ne reste qu'à cliquer sur « Effacer dans la vidéo »."
+            elif o.fixe:
+                t = "Les hachures seront effacées à la même place sur tout le passage, entre les deux poignées rouges. Vérifiez le passage, puis cliquez sur « Effacer dans la vidéo »."
+            elif o.a_jour and o.piste:
+                t = "Suivi prêt : lancez la lecture pour voir si la zone colorée reste bien sur l'objet, puis cliquez sur « Effacer dans la vidéo »."
+            else:
+                t = "Placez les deux poignées rouges autour du moment où l'objet est à l'écran. « Vérifier le suivi » montre si la zone le suit bien. Ensuite, « Effacer dans la vidéo »."
+        elif not v and self.modifie:
+            e, t = (4, "Photo enregistrée, et l'original est intact. Vous pouvez effacer autre chose, ou ouvrir un autre fichier.") if self.enregistre else \
+                (2, "Cochez « Comparer avant et après » pour vérifier. Si le résultat vous convient, enregistrez la photo. Sinon, annulez ou effacez encore.")
+        elif self.lecture:
+            e, t = 0, "Lecture en cours. Mettez en pause sur une image où ce qui gêne se voit bien."
+        elif v:
+            e, t = 0, "Allez sur une image où ce qui gêne se voit bien, puis montrez-le avec un outil : la zone choisie se couvre de hachures." + \
+                (" Un logo a été repéré : un clic dessus le prend en entier." if self.logos else "")
+        else:
+            e, t = 0, "Montrez ce qui gêne avec un outil, à gauche : la zone choisie se couvre de hachures. Le plus simple est de cliquer dessus."
+        self.etapes.mettre(e)
+        self.l_consigne.setText(t)
+        self.l_consigne.setToolTip(t)
+        n = "Terminé" if e > 3 else f"Étape {e + 1} sur 4"
+        if n != self.l_num.text():
+            self.l_num.setText(n)
+            self.l_num.setProperty("fait", "1" if e > 3 else "0")
+            self.l_num.style().unpolish(self.l_num)
+            self.l_num.style().polish(self.l_num)
+
+    def _expliquer(self, oui):
+        """Avec les explications, la fiche animée d'un outil remplace sa bulle ; sans elles, la fenêtre reste sobre."""
+        self.p["explications"] = bool(oui)
+        self.reglages.setValue("explications", bool(oui))
+        for (k, _, t, bulle), b in zip(OUTILS, self.b_outils.values()):
+            b.setToolTip("" if oui else f"{bulle} ({t})")
+        if not oui:
+            self.fiche.hide()
+        self.actualiser()
+
+    def _montrer_fiche(self, k, seule=False):
+        """seule : la fiche s'ouvre d'elle-même au choix de l'outil, les deux premières fois seulement."""
+        if not k or not self.p["explications"] or self.occupe or self.resultat or self.visite or self.pages.currentIndex() != 1:
+            return
+        if seule:
+            n = self.reglages.value(f"fiche_{k}", 0, int)
+            if n >= 2:
+                return self.fiche.hide()
+            self.reglages.setValue(f"fiche_{k}", n + 1)
+        nom, t = next((n, t) for c, n, t, _ in OUTILS if c == k)
+        page = self.pages.widget(1)
+        y = max(self.b_outils[k].mapTo(page, QPoint(0, 0)).y(), self.f_consigne.height() + 54)  # sous la consigne et sous l'aide
+        self.fiche.montrer(k, nom, t, QPoint(self.f_outils.width() + 10, y), page.height(), 9000 if seule else 0)
+
+    def ouvrir_guide(self, chapitre=None):
+        if self.guide is None:
+            self.guide = Guide(self, self.p["explications"])
+            self.guide.explications.connect(self._expliquer)
+            self.guide.visite.connect(self.visiter)
+        self.guide.montrer(chapitre)
+        self.guide.show()
+        self.guide.raise_()
+        self.guide.activateWindow()
+
+    def visiter(self):
+        """Visite guidée : chaque partie de l'atelier est éclairée et expliquée tour à tour. Sans fichier ouvert, elle prend l'exemple."""
+        if self.occupe or self.visite:
+            return
+        if self.guide:
+            self.guide.hide()
+        if not self.type:
+            self.exemple()
+            if not self.type:
+                return
+        self.pause()
+        self.fiche.hide()
+        self.f_annonce.hide()
+        self.f_tailles.hide()
+        self.defilant.verticalScrollBar().setValue(0)
+        video = "Dans une vidéo, la barre de temps s'ajoute sous l'image, et la liste des objets à droite. "
+        self.visite = Visite(self.centralWidget(), [
+            ([], "Bienvenue dans l'atelier", "Quatre étapes suffisent : désigner, effacer, vérifier, enregistrer. Cette visite montre où tout se trouve. "
+                                             "Elle dure une minute."),
+            ([self.f_outils], "Les outils", "Ils servent à montrer ce qu'il faut effacer. Commencez par « Clic » : il trouve le contour tout seul. "
+                                            "Laissez la souris sur un outil pour voir sa démonstration animée."),
+            ([self.toile], "L'image", "C'est ici que vous désignez ce qui gêne. La zone choisie se couvre de hachures : c'est elle qui disparaîtra. "
+                                      "La molette agrandit l'image."),
+            ([self.f_temps], "La barre de temps", "Elle sert à se déplacer dans la vidéo. Les deux poignées rouges délimitent le passage à traiter : "
+                                                  "seul ce passage est recalculé."),
+            ([self.g_objets], "Les objets à effacer", "Un objet par chose à effacer, chacun avec sa couleur. Dites s'il bouge, comme un passant, "
+                                                      "ou s'il reste fixe à l'écran, comme un logo ou une date."),
+            ([self.g_reglages], "Les réglages", "Les valeurs proposées conviennent presque toujours. S'il reste un liseré autour de l'objet effacé, "
+                                                "augmentez la marge."),
+            ([self.f_pied], "Effacer, puis enregistrer", "Le bouton rouge lance le calcul. Ensuite, comparez l'avant et l'après, puis enregistrez. "
+                                                         "Votre fichier d'origine n'est jamais modifié."),
+            ([self.etapes, self.f_consigne], "Votre fil conducteur", "En haut, les quatre étapes. Juste dessous, la consigne : elle dit toujours "
+                                                                     "ce qu'il y a à faire maintenant."),
+            ([self.b_guide], "Le guide", ("" if self.type == "video" else video) + "Recettes pas à pas, dépannage, raccourcis et lexique sont dans "
+                                         "le guide. Vous pouvez le garder ouvert à côté de votre travail."),
+        ])
+        self.visite.finie.connect(self._fin_visite)
+
+    def _fin_visite(self):
+        self.visite = None
+        self.reglages.setValue("visite", True)
+        self.b_visite.setProperty("genre", "lien")
+        self.b_visite.style().unpolish(self.b_visite)
+        self.b_visite.style().polish(self.b_visite)
+        self.toile.setFocus()
+
+    def _recents(self):
+        l = self.reglages.value("recents", [])
+        return [x for x in ([l] if isinstance(l, str) else list(l or [])) if x and os.path.isfile(x)][:3]
+
+    def _noter_recent(self, chemin):
+        if chemin:
+            c = str(Path(chemin).resolve())
+            self.reglages.setValue("recents", ([c] + [x for x in self._recents() if x != c])[:3])
+
+    def _montrer_recents(self):
+        """Sur l'accueil, les derniers fichiers ouverts : un clic reprend le travail."""
+        while self.l_recents.count():
+            w = self.l_recents.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        l = self._recents()
+        self.g_recents.setVisible(bool(l))
+        if l:
+            self.l_recents.addWidget(QLabel("Reprendre un fichier récent :", objectName="note"))
+        for c in l:
+            n = Path(c).name
+            b = bouton(n if len(n) < 54 else n[:28] + "…" + n[-22:], "lien", lambda c=c: self.ouvrir(c), c)
+            self.l_recents.addWidget(b, 0, Qt.AlignLeft)
 
     def _lister(self):
         while self.liste.count():
@@ -1514,7 +1815,7 @@ class Fenetre(QMainWindow):
             l = QHBoxLayout(f)
             l.setContentsMargins(0, 0, 0, 0)
             l.setSpacing(2)
-            n = len(o.cles)
+            n = sum(bool(m.any()) for m in o.cles.values())
             etat = "à désigner" if not n else "texte incrusté" if self.incruste(o) else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
             b = QPushButton(f"{o.nom}, {etat}", objectName="objet", checkable=True, checked=k == self.actif)
             p = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
@@ -1538,10 +1839,11 @@ class Fenetre(QMainWindow):
         if self.cherche:
             t = "J'examine la zone : texte incrusté ou objet de la scène ?" if self.examen else "Je cherche les contours…"
         elif not (self.resultat or self.occupe or self.lecture):
-            if not self.objet.cles and not (self.type == "image" and self.modifie):
+            if self.p["outil"] == "gomme":  # la gomme ne sert que là où une zone est colorée
+                m = self.masque_de(self.objet, self.i)
+                t = "" if m is not None and m.any() else AIDES["gomme"]
+            elif not self.objet.cles and not (self.type == "image" and self.modifie):
                 t = "Cliquez sur l'objet ou le logo à effacer, ou encadrez-le" if self.logos and self.p["outil"] == "clic" else AIDES[self.p["outil"]]
-            elif self.p["outil"] == "gomme" and not self.objet.cles:
-                t = AIDES["gomme"]
         self.l_aide.setText(t)
         self.l_aide.setVisible(bool(t))
         if self.cherche:
@@ -1556,6 +1858,8 @@ class Fenetre(QMainWindow):
             return self.choisir()
         if e.matches(QKeySequence.Paste):
             return self.coller()
+        if k == Qt.Key_F1 or e.text() == "?":
+            return self.ouvrir_guide()
         if not self.type:
             return super().keyPressEvent(e)
         if ctrl:
@@ -1627,6 +1931,9 @@ class Fenetre(QMainWindow):
                 return e.ignore()
         elif not self._abandonner():
             return e.ignore()
+        self.reglages.setValue("geometrie", self.saveGeometry())
+        if self.guide:
+            self.guide.close()
         self.service.fermer()
         self._fermer_video()
         shutil.rmtree(self.dossier, ignore_errors=True)

@@ -313,11 +313,11 @@ class Toile(QWidget):
 
     def _coup(self, a, b):
         """Trait de pinceau ou de gomme ; la taille est celle vue à l'écran."""
-        if self.geste and len(self.pts) == 1 and a == b:
+        if self.masque is None or len(self.pts) == 1 and a == b:  # un trait commence : il se fait sur une copie
             self.masque = self._masque()
         m, k = self.masque, self.forme[1] / self.W
         ep = max(1, round(self.taille / self.z * k))
-        cv2.line(m, *[(round(x * k - 0.5), round(y * self.forme[0] / self.H - 0.5)) for x, y in (a, b)], 0 if self.outil == "gomme" else 1, ep)
+        cv2.line(m, *[(round(x * k - 0.5), round(y * self.forme[0] / self.H - 0.5)) for x, y in (a, b)], 0 if self.geste == "gomme" else 1, ep)
         self.peint.emit(m, False)
 
     def paintEvent(self, _):

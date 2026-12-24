@@ -143,6 +143,125 @@ def test_effacement_photo(fenetre, tmp_path):
     assert not w.enregistrer_sous(tmp_path / "x.png", "png")  # jamais par-dessus l'original
 
 
+def test_gomme(fenetre, clip, tmp_path):
+    """La gomme ne fait que retoucher une zone désignée : passée ailleurs, elle ne retient rien et le dit."""
+    w = fenetre
+    ouvrir_clip(w, clip)
+    w._regler("taille", 30)
+    w.choisir_outil("gomme")
+    assert "Rien à gommer" in w.l_aide.text()
+    tracer(w, 40, 100, 120, 140)  # rien n'est désigné : l'objet ne passe pas pour désigné
+    assert not w.objet.cles and not w.hist and len(w.messages) == 1 and not w.b_effacer.isEnabled()
+    w.choisir_outil("pinceau")
+    tracer(w, 400, 300, 450, 300)  # trait hors de l'image : rien non plus
+    assert not w.objet.cles and not w.hist
+    for y in (100, 115, 130):
+        tracer(w, 100, y, 150, y)
+    plein, h = int(w.objet.cles[0].sum()), len(w.hist)
+    w.choisir_outil("gomme")
+    assert not w.l_aide.text()
+    tracer(w, 250, 30, 300, 40)  # à côté de la zone : rien ne change, rien à annuler
+    assert len(w.hist) == h and len(w.messages) == 1
+    tracer(w, 100, 100, 150, 100)
+    assert 0 < w.objet.cles[0].sum() < plein and len(w.hist) == h + 1 and w.b_effacer.isEnabled()
+    w._regler("taille", 150)
+    tracer(w, 80, 115, 170, 115)  # tout est gommé : l'image n'est plus désignée
+    assert not w.objet.cles and not w.b_effacer.isEnabled() and "Rien à gommer" in w.l_aide.text()
+    w.annuler()
+    assert 0 < w.objet.cles[0].sum() < plein and not w.l_aide.text()
+    w.aller(6)  # d'une image à l'autre, l'aide dit s'il y a de quoi gommer
+    attendre(lambda: w.i_vue == 6)
+    assert "Rien à gommer" in w.l_aide.text()
+    w._mouvement("fixe")  # objet fixe : gommé en entier plus loin, il y est noté absent
+    w.aller(9)
+    attendre(lambda: w.i_vue == 9)
+    assert not w.l_aide.text()
+    tracer(w, 80, 115, 170, 115)
+    assert set(w.objet.cles) == {0, 9} and not w.objet.cles[9].any() and w.b_effacer.isEnabled()
+    w.aller(0)
+    attendre(lambda: w.i_vue == 0)
+    tracer(w, 80, 115, 170, 115)  # plus rien nulle part : aucune image vide ne traîne
+    assert not w.objet.cles and not w.b_effacer.isEnabled()
+    w.annuler()
+    assert set(w.objet.cles) == {0, 9} and w.objet.cles[0].any()
+    w.refaire()
+    assert not w.objet.cles
+    Image.fromarray(image_video(5)).save(tmp_path / "x.png")  # sur une photo
+    w.ouvrir(tmp_path / "x.png")
+    tracer(w, 66, 86, 114, 154)
+    assert w.type == "image" and not w.objet.cles and not w.hist
+    w.choisir_outil("pinceau")
+    tracer(w, 66, 100, 114, 100)
+    w.choisir_outil("gomme")
+    tracer(w, 66, 100, 114, 100)
+    assert not w.objet.cles and len(w.hist) == 2
+
+
+def test_guide(fenetre, clip, tmp_path):
+    """Le fil des étapes suit le travail, la consigne dit quoi faire, et les aides s'ouvrent sans jamais gêner un geste."""
+    from PySide6.QtCore import QEvent
+    w = fenetre
+    assert not w.etapes.isVisible() and not w.g_recents.isVisible()
+    Image.fromarray(image_video(5)).save(tmp_path / "x.png")
+    w.ouvrir(tmp_path / "x.png")
+    assert w.etapes.isVisible() and w.etapes.c == 0 and w.l_num.text() == "Étape 1 sur 4" and "hachures" in w.l_consigne.text()
+    w.choisir_outil("rect")
+    assert w.fiche.isVisible() and w.fiche.outil == "rect"  # la fiche d'un outil s'ouvre d'elle-même les deux premières fois
+    tracer(w, 66, 86, 114, 154)
+    assert not w.fiche.isVisible() and w.etapes.c == 1 and "Effacer" in w.l_consigne.text()  # le geste commence : la fiche s'efface
+    w.choisir_outil("rect")
+    assert w.fiche.isVisible()
+    w.choisir_outil("rect")
+    assert not w.fiche.isVisible()
+    QApplication.sendEvent(w.b_outils["gomme"], QEvent(QEvent.Enter))  # la souris s'attarde sur un outil
+    attendre(lambda: w.fiche.isVisible() and w.fiche.outil == "gomme")
+    QApplication.sendEvent(w.b_outils["gomme"], QEvent(QEvent.Leave))
+    assert not w.fiche.isVisible() and w.p["outil"] == "rect"
+    assert not w.b_effacer.toolTip().startswith("Rien")
+    w.effacer()
+    assert w.etapes.c == 1 and "Calcul en cours" in w.l_consigne.text()
+    attendre(lambda: not w.occupe)
+    assert w.etapes.c == 2 and "Comparer" in w.l_consigne.text() and w.b_effacer.toolTip().startswith("Rien")
+    assert w.enregistrer_sous(tmp_path / "y.png", "png") and w.etapes.c == 4 and w.l_num.text() == "Terminé"
+    w.visiter()  # sur une photo : ni barre de temps ni liste d'objets
+    v = w.visite
+    assert v.isVisible() and len(v.pas) == 7 and v.l_titre.text() == "Bienvenue dans l'atelier"
+    QTest.keyClick(v, Qt.Key_Right)
+    assert v.n == 1 and v.l_titre.text() == "Les outils" and v.bulle.geometry().left() > w.f_outils.width()
+    QTest.keyClick(v, Qt.Key_S)  # pendant la visite, le clavier ne change pas d'outil
+    QTest.keyClick(v, Qt.Key_Left)
+    assert v.n == 0 and w.p["outil"] == "rect"
+    for _ in range(7):
+        v.aller(v.n + 1)
+    assert w.visite is None and w.reglages.value("visite", False, bool)
+    w.ouvrir_guide(3)
+    g = w.guide
+    assert g.isVisible() and g.n == 3 and "liseré" in g.texte.toPlainText()
+    for k in range(len(g.chapitres)):
+        g.montrer(k)
+        assert g.b[k].isChecked() and len(g.texte.toPlainText()) > 300
+    g.c_explications.setChecked(False)  # sans les explications : fenêtre sobre, bulles ordinaires
+    assert not w.f_consigne.isVisible() and not w.n_qualite.isVisible() and w.b_outils["clic"].toolTip() and w.etapes.isVisible()
+    w.choisir_outil("lasso")
+    assert not w.fiche.isVisible()
+    g.c_explications.setChecked(True)
+    assert w.f_consigne.isVisible() and w.n_qualite.isVisible() and not w.b_outils["clic"].toolTip()
+    g.close()
+    ouvrir_clip(w, clip)
+    assert w.etapes.c == 0 and "image" in w.l_consigne.text()
+    w.choisir_outil("rect")
+    tracer(w, 26, 86, 74, 154)
+    assert w.etapes.c == 1 and "poignées rouges" in w.l_consigne.text() and w.n_mouvement.text().startswith("Suivi")
+    w._mouvement("fixe")
+    assert "même place" in w.l_consigne.text() and w.n_mouvement.text().startswith("Collé")
+    w.visiter()
+    assert len(w.visite.pas) == 9
+    w.visite.finir()
+    assert w.visite is None
+    w.accueil()  # les derniers fichiers ouverts sont proposés sur l'accueil, le plus récent d'abord
+    assert w.g_recents.isVisible() and w._recents() == [str(Path(clip).resolve()), str((tmp_path / "x.png").resolve())]
+
+
 def test_video_entiere_et_passage(fenetre, clip, tmp_path):
     w = fenetre
     ouvrir_clip(w, clip)

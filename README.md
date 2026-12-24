@@ -21,6 +21,7 @@ python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est 
 | Fichier de `bureau/disparitor/` | Rôle |
 | --- | --- |
 | `fenetre.py`, `vues.py`, `style.py` | écran, gestes, frise, lecture en fond |
+| `guide.py` | ce qui guide (version 3.1) : fil des quatre étapes, fiches animées des outils, visite guidée, guide intégré |
 | `service.py` | programme de calcul séparé, arrêt et reprise |
 | `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture et écriture |
 | `logo.py` | logos de chaîne et titres incrustés : repérage, retrait par transparence |
@@ -39,6 +40,8 @@ Navigateur conseillé : Chrome, Edge, Safari ou DuckDuckGo récent. Dans Chrome 
 Logo de chaîne (application de bureau) : il est repéré à l'ouverture de la vidéo. Le bouton « Le sélectionner », ou un clic sur le logo, le prend en entier sur toute la vidéo. Un logo à demi transparent est retiré en rendant à l'image sa lumière et son contraste, sans rien inventer ; ses parties opaques sont rebouchées d'après les pixels voisins. Les moments où il disparaît ou s'estompe (publicité, générique) sont reconnus.
 
 Titre, générique, nom d'un invité, étiquette (application de bureau, version 3.0) : aller sur une image où le texte est affiché et l'entourer avec l'outil Cadre, ou cliquer dessus. L'application reconnaît seule qu'il s'agit d'une incrustation (elle reste exactement en place pendant que l'image vit derrière elle), trouve l'instant où elle apparaît et celui où elle disparaît, relève son tracé exact et règle le passage sur sa durée : aucune case à cocher. L'incrustation est rebouchée par l'IA à chaque image, d'après ce qui l'entoure : trait par trait pour un texte, avec un large pan de décor autour pour une étiquette pleine. Plusieurs incrustations se désignent l'une après l'autre : chacune devient un objet, le passage s'étend. Le code est dans `bureau/disparitor/incruste.py` (reconnaissance) et `rebouchage.py` (rebouchage).
+
+Aide dans l'application de bureau (version 3.1) : le fil des étapes en haut de la fenêtre et la consigne juste dessous disent où l'on en est et quoi faire ; laisser la souris sur un outil ouvre sa fiche animée ; le bouton « Guide » (ou `F1`) rassemble premiers pas, recettes, dépannage, raccourcis et lexique, et lance la visite guidée. La case « Afficher les explications », dans le guide, rend la fenêtre sobre. L'accueil propose les trois derniers fichiers ouverts.
 
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
 
