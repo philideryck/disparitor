@@ -27,6 +27,7 @@ ICONES = {
     "etendre": '<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "moins": '<path d="M5 12h14"/>',
+    "aide": '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.700 2.700 0 1 1 3.900 2.500c-.8.5-1.300 1-1.300 2M12 17h.01"/>',
 }
 LOGO = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">FOND<circle cx="13" cy="16" r="10" fill="#1e3a5f"/>'
         '<circle cx="20" cy="16" r="9" fill="none" stroke="#c0392b" stroke-width="2.500" stroke-dasharray="4 3.500"/></svg>')
@@ -129,6 +130,24 @@ QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border: 2px solid #8fa6c2; border-radius: 5px; background: #ffffff; }}
 QCheckBox::indicator:checked {{ background: {BLEU}; border-color: {BLEU}; image: url(COCHE); }}
 QScrollArea {{ border: 0; background: #ffffff; }}
+#consigne {{ background: #ffffff; border-bottom: 1px solid {BORD}; }}
+#consigne QLabel {{ background: transparent; font-size: 13px; }}
+#consigne #etapeNum {{ background: {BLEU}; color: #ffffff; border-radius: 12px; padding: 4px 11px; font-size: 12px; font-weight: 700; }}
+#consigne #etapeNum[fait="1"] {{ background: #0d8a72; }}
+#note {{ color: {DOUX}; font-size: 12px; }}
+#fiche {{ background: #ffffff; border: 1px solid #b9cfe8; border-radius: 14px; }}
+#fiche QLabel, #bulle QLabel {{ background: transparent; }}
+#ficheNom {{ font-family: 'Syne'; font-weight: 700; font-size: 16px; color: {BLEU}; }}
+#touche {{ background: {PALE}; border: 1px solid {BORD}; border-radius: 6px; padding: 1px 7px; font-weight: 700; font-size: 12px; color: {BLEU}; }}
+#bulle {{ background: #ffffff; border-radius: 14px; }}
+#pastille {{ background: {BLEU}; color: #ffffff; border-radius: 13px; font-weight: 700; font-size: 13px; }}
+#pasTexte {{ color: {TEXTE}; font-size: 13px; }}
+#sommaire {{ background: {PALE}; border-right: 1px solid {BORD}; }}
+#sommaire QLabel {{ background: transparent; }}
+#chapitre {{ background: transparent; text-align: left; font-weight: 500; padding: 9px 12px; }}
+#chapitre:hover {{ background: {CLAIR}; }}
+#chapitre:checked {{ background: #ffffff; border: 1px solid #b9cfe8; font-weight: 700; padding: 8px 11px; }}
+QTextBrowser {{ border: 0; background: #ffffff; }}
 QScrollBar:vertical {{ width: 9px; background: transparent; }}
 QScrollBar::handle:vertical {{ background: #c3d2e4; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: transparent; }}

@@ -197,6 +197,71 @@ def test_gomme(fenetre, clip, tmp_path):
     assert not w.objet.cles and len(w.hist) == 2
 
 
+def test_guide(fenetre, clip, tmp_path):
+    """Le fil des étapes suit le travail, la consigne dit quoi faire, et les aides s'ouvrent sans jamais gêner un geste."""
+    from PySide6.QtCore import QEvent
+    w = fenetre
+    assert not w.etapes.isVisible() and not w.g_recents.isVisible()
+    Image.fromarray(image_video(5)).save(tmp_path / "x.png")
+    w.ouvrir(tmp_path / "x.png")
+    assert w.etapes.isVisible() and w.etapes.c == 0 and w.l_num.text() == "Étape 1 sur 4" and "hachures" in w.l_consigne.text()
+    w.choisir_outil("rect")
+    assert w.fiche.isVisible() and w.fiche.outil == "rect"  # la fiche d'un outil s'ouvre d'elle-même les deux premières fois
+    tracer(w, 66, 86, 114, 154)
+    assert not w.fiche.isVisible() and w.etapes.c == 1 and "Effacer" in w.l_consigne.text()  # le geste commence : la fiche s'efface
+    w.choisir_outil("rect")
+    assert w.fiche.isVisible()
+    w.choisir_outil("rect")
+    assert not w.fiche.isVisible()
+    QApplication.sendEvent(w.b_outils["gomme"], QEvent(QEvent.Enter))  # la souris s'attarde sur un outil
+    attendre(lambda: w.fiche.isVisible() and w.fiche.outil == "gomme")
+    QApplication.sendEvent(w.b_outils["gomme"], QEvent(QEvent.Leave))
+    assert not w.fiche.isVisible() and w.p["outil"] == "rect"
+    assert not w.b_effacer.toolTip().startswith("Rien")
+    w.effacer()
+    assert w.etapes.c == 1 and "Calcul en cours" in w.l_consigne.text()
+    attendre(lambda: not w.occupe)
+    assert w.etapes.c == 2 and "Comparer" in w.l_consigne.text() and w.b_effacer.toolTip().startswith("Rien")
+    assert w.enregistrer_sous(tmp_path / "y.png", "png") and w.etapes.c == 4 and w.l_num.text() == "Terminé"
+    w.visiter()  # sur une photo : ni barre de temps ni liste d'objets
+    v = w.visite
+    assert v.isVisible() and len(v.pas) == 7 and v.l_titre.text() == "Bienvenue dans l'atelier"
+    QTest.keyClick(v, Qt.Key_Right)
+    assert v.n == 1 and v.l_titre.text() == "Les outils" and v.bulle.geometry().left() > w.f_outils.width()
+    QTest.keyClick(v, Qt.Key_S)  # pendant la visite, le clavier ne change pas d'outil
+    QTest.keyClick(v, Qt.Key_Left)
+    assert v.n == 0 and w.p["outil"] == "rect"
+    for _ in range(7):
+        v.aller(v.n + 1)
+    assert w.visite is None and w.reglages.value("visite", False, bool)
+    w.ouvrir_guide(3)
+    g = w.guide
+    assert g.isVisible() and g.n == 3 and "liseré" in g.texte.toPlainText()
+    for k in range(len(g.chapitres)):
+        g.montrer(k)
+        assert g.b[k].isChecked() and len(g.texte.toPlainText()) > 300
+    g.c_explications.setChecked(False)  # sans les explications : fenêtre sobre, bulles ordinaires
+    assert not w.f_consigne.isVisible() and not w.n_qualite.isVisible() and w.b_outils["clic"].toolTip() and w.etapes.isVisible()
+    w.choisir_outil("lasso")
+    assert not w.fiche.isVisible()
+    g.c_explications.setChecked(True)
+    assert w.f_consigne.isVisible() and w.n_qualite.isVisible() and not w.b_outils["clic"].toolTip()
+    g.close()
+    ouvrir_clip(w, clip)
+    assert w.etapes.c == 0 and "image" in w.l_consigne.text()
+    w.choisir_outil("rect")
+    tracer(w, 26, 86, 74, 154)
+    assert w.etapes.c == 1 and "poignées rouges" in w.l_consigne.text() and w.n_mouvement.text().startswith("Suivi")
+    w._mouvement("fixe")
+    assert "même place" in w.l_consigne.text() and w.n_mouvement.text().startswith("Collé")
+    w.visiter()
+    assert len(w.visite.pas) == 9
+    w.visite.finir()
+    assert w.visite is None
+    w.accueil()  # les derniers fichiers ouverts sont proposés sur l'accueil, le plus récent d'abord
+    assert w.g_recents.isVisible() and w._recents() == [str(Path(clip).resolve()), str((tmp_path / "x.png").resolve())]
+
+
 def test_video_entiere_et_passage(fenetre, clip, tmp_path):
     w = fenetre
     ouvrir_clip(w, clip)
