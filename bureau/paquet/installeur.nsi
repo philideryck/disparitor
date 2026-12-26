@@ -35,6 +35,10 @@ Section
   WriteRegStr HKCU "${CLE}" "UninstallString" '"$INSTDIR\Desinstaller.exe"'
   WriteRegDWORD HKCU "${CLE}" "NoModify" 1
   WriteRegDWORD HKCU "${CLE}" "NoRepair" 1
+  WriteRegStr HKCU "Software\Classes\.disparitor" "" "Disparitor.Projet"
+  WriteRegStr HKCU "Software\Classes\Disparitor.Projet" "" "Projet Disparitor"
+  WriteRegStr HKCU "Software\Classes\Disparitor.Projet\DefaultIcon" "" "$INSTDIR\Disparitor.exe,0"
+  WriteRegStr HKCU "Software\Classes\Disparitor.Projet\shell\open\command" "" '"$INSTDIR\Disparitor.exe" "%1"'
 SectionEnd
 
 Section "Uninstall"
@@ -46,4 +50,6 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\moteur"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${CLE}"
+  DeleteRegKey HKCU "Software\Classes\.disparitor"
+  DeleteRegKey HKCU "Software\Classes\Disparitor.Projet"
 SectionEnd

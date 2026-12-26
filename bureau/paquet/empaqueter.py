@@ -240,7 +240,10 @@ def mac(atelier):
         "CFBundleIconFile": "Disparitor.icns", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION,
         "CFBundleDevelopmentRegion": "fr", "CFBundleLocalizations": ["fr"], "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": True, "LSApplicationCategoryType": "public.app-category.photography", "CFBundleSupportedPlatforms": ["MacOSX"],
-        "CFBundleDocumentTypes": [{"CFBundleTypeName": "Photo ou vidéo", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ext}]}))
+        "CFBundleDocumentTypes": [{"CFBundleTypeName": "Photo ou vidéo", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ext},
+                                  {"CFBundleTypeName": "Projet Disparitor", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner", "LSItemContentTypes": ["fr.disparitor.projet"]}],
+        "UTExportedTypeDeclarations": [{"UTTypeIdentifier": "fr.disparitor.projet", "UTTypeDescription": "Projet Disparitor", "UTTypeConformsTo": ["public.data"],
+                                        "UTTypeTagSpecification": {"public.filename-extension": ["disparitor"]}}]}))
     rc = next(atelier.rglob("rcodesign"))
     fichiers = [f for f in machos(C / "Resources")]
     for f in fichiers:
@@ -293,7 +296,7 @@ def windows(atelier):
                                   '</requestedPrivileges></security></trustInfo><compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>'
                                   '<supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility><application xmlns="urn:schemas-microsoft-com:asm.v3">'
                                   '<windowsSettings><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>')
-    (t / "d.rc").write_text('1 ICON "disparitor.ico"\n1 24 "d.manifest"\n1 VERSIONINFO\nFILEVERSION 4,0,0,0\nPRODUCTVERSION 4,0,0,0\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\n'
+    (t / "d.rc").write_text('1 ICON "disparitor.ico"\n1 24 "d.manifest"\n1 VERSIONINFO\nFILEVERSION 5,0,0,0\nPRODUCTVERSION 5,0,0,0\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\n'
                             'BLOCK "040c04b0"\nBEGIN\nVALUE "FileDescription", "Disparitor"\nVALUE "ProductName", "Disparitor"\nVALUE "FileVersion", "2.0"\nEND\nEND\n'
                             'BLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x40c, 1200\nEND\nEND\n')
     lancer("x86_64-w64-mingw32-windres", "d.rc", "-O", "coff", "d.res", cwd=t)

@@ -318,7 +318,7 @@ class Fenetre(QMainWindow):
             m.aboutToShow.connect(self._etats_menus)
             return m
         menu("Fichier", ("ouvrir", "Ouvrir une photo, une vidéo ou un projet…", self.choisir, QKeySequence.Open), ("coller", "Coller une image", self.coller, QKeySequence.Paste), None,
-             ("enregistrer", "Enregistrer le résultat…", self.enregistrer), ("projet", "Enregistrer le projet", self.enregistrer_projet),
+             ("enregistrer", "Enregistrer le résultat…", self.enregistrer, "Ctrl+S"), ("projet", "Enregistrer le projet", self.enregistrer_projet),
              ("projet_sous", "Enregistrer le projet sous…", lambda: self.enregistrer_projet(True), "Ctrl+Shift+S"), None, ("accueil", "Revenir à l'accueil", self.accueil),
              ("preferences", "Préférences…", self.preferences, "Ctrl+,"), ("quitter", "Quitter", self.close, QKeySequence.Quit))
         menu("Édition", ("annuler", "Annuler", self.annuler, "Ctrl+Z"), ("refaire", "Rétablir", self.refaire, "Ctrl+Shift+Z"), None,

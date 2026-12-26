@@ -87,6 +87,11 @@ class Preferences(QDialog):
         self._format()
         self._dossier(w.p["dossierSortie"])
         self._place()
+        for l in self.findChildren(QLabel):  # hauteur exacte des textes sur plusieurs lignes
+            if l.wordWrap():
+                l.setMinimumHeight(l.heightForWidth(600 - 56))
+        v.activate()
+        self.setFixedHeight(v.minimumSize().height() + 4)
 
     def _format(self):
         k = self.c_format.currentData()

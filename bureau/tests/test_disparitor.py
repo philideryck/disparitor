@@ -669,7 +669,7 @@ def test_guide_et_lecon(fenetre):
     w.enregistre = True
     for genre in ("photo", "video"):
         Gu.Souci(w, genre)
-    assert Gu.Aide(w, w.demo).pages.count() == 7
+    assert Gu.Aide(w, w.demo).pages.count() == 8
     w.apprendre("titre")                                 # la vidéo d'exemple s'ouvre et la leçon suit les gestes
     attendre(lambda: w.lecon and w.type == "video")
     w.aller(62)

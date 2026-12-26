@@ -22,7 +22,11 @@ python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est 
 | --- | --- |
 | `fenetre.py`, `vues.py`, `style.py` | écran, gestes, frise, lecture en fond |
 | `service.py` | programme de calcul séparé, arrêt et reprise |
-| `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture et écriture |
+| `image.py`, `video.py`, `modeles.py` | sélection, suivi, reconstruction, lecture |
+| `ecriture.py` | écriture : recopie sans perte, blocs repris après un arrêt, son, sous-titres, contrôle du fichier fini |
+| `projet.py`, `lots.py` | projets `.disparitor`, sauvegarde automatique, file d'attente |
+| `reglages.py` | préférences, formats, diagnostic |
+| `lecture.py` | reconnaissance des lignes de texte et de ce qui y est écrit |
 | `guide.py`, `exemples.py` | guide pas à pas, aide illustrée, leçons, dépannage, vidéo d'exemple |
 | `incruste.py`, `rebouchage.py` | textes et étiquettes incrustés : recherche, reconnaissance, rebouchage |
 | `veille.py` | empêche la mise en veille pendant un calcul |
@@ -51,7 +55,16 @@ Nouveautés de la version 4.0 (application de bureau) :
 - Guide pas à pas au-dessus de l'image, aide illustrée (`F1`), deux leçons pratiques sur des exemples fournis, fichiers récents.
 - L'ordinateur ne se met pas en veille pendant un calcul, et l'application prévient à la fin.
 
-Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler.
+Nouveautés de la version 5.0 (application de bureau) :
+
+- Seul le passage retouché est recalculé. Pour une vidéo H.264, le reste est recopié octet pour octet, entre deux images clés. Un essai de raccord précède chaque recopie (sur Mac, avec le lecteur d'Apple) ; s'il n'est pas concluant, tout est réécrit.
+- Le calcul avance par blocs gardés sur le disque : après un arrêt ou une panne, il reprend au dernier bloc fini. Le fichier fini est relu et comparé à l'original avant d'être proposé.
+- Toutes les pistes son, les sous-titres, les chapitres et les informations du fichier sont conservés.
+- Les textes sont lus par l'IA : ils portent leur nom dans la liste, le décor n'est plus pris pour un titre, les étiquettes et leur halo partent en entier, les titres animés sont suivis.
+- Projets, sauvegarde automatique, file d'attente, même logo retiré de plusieurs vidéos.
+- Formats MP4 H.264, MP4 H.265 et MOV ProRes 422, menus, préférences, diagnostic sans nom de fichier.
+
+Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler, `Ctrl+S` enregistrer, `Ctrl+Maj+S` enregistrer le projet sous un autre nom.
 
 ## Fabriquer le fichier
 
@@ -84,4 +97,4 @@ Pour une vidéo, le décor caché est repris sur les autres images où il est vi
 
 ## Composants tiers
 
-LaMa (Apache-2.0, export ONNX de Carve), MI-GAN (MIT), SlimSAM (Apache-2.0), ONNX Runtime Web (MIT), Mediabunny (MPL-2.0), DM Sans et Syne (OFL).
+LaMa (Apache-2.0, export ONNX de Carve), MI-GAN (MIT), SlimSAM (Apache-2.0), PP-OCRv5 (Apache-2.0), ONNX Runtime Web (MIT), Mediabunny (MPL-2.0), DM Sans et Syne (OFL).

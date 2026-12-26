@@ -196,7 +196,7 @@ def examiner(v, i0, masque, progres=lambda p: None, verifier=lambda: None, ligne
         if large[v0:v1, u0:u1][cm].mean() < 0.6 or abords is not None and abords[v0:v1, u0:u1][cm].mean() < 0.98:
             continue  # ce qui déborde franchement des lignes lues est du décor ; une étiquette est retrouvée plus loin (_plaque)
         gros = cv2.dilate(cm.astype(np.uint8), k5) > 0
-        if limite[v0:v1, u0:u1][gros & ~cm].mean() >= 0.75:  # cerné de toutes parts : étiquette, plein d'une lettre
+        if (gros & ~cm).any() and limite[v0:v1, u0:u1][gros & ~cm].mean() >= 0.75:  # cerné de toutes parts : étiquette, plein d'une lettre
             encre[v0:v1, u0:u1] |= gros
     # décor immobile : tout y tient en place ; seul l'instant où l'incrustation apparaît ou disparaît la distingue
     vue = None

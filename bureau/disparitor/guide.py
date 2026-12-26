@@ -60,6 +60,7 @@ LEXIQUE = [
     ("Marge", "La petite bande ajoutée autour de l'objet pour emporter son ombre et son contour."),
     ("Texte incrusté", "Un titre, un nom, une date ajoutés par-dessus l'image. Il ne bouge pas quand la caméra bouge : c'est à cela qu'on le reconnaît."),
     ("Logo de chaîne", "Un texte incrusté présent d'un bout à l'autre du film, souvent à demi transparent."),
+    ("Projet", "Un petit fichier qui garde ce que vous avez désigné et vos réglages. La vidéo n'est pas dedans : gardez-la à sa place, ou à côté du projet."),
     ("Suivi", "Vous désignez l'objet une fois, l'application le retrouve sur les images suivantes."),
 ]
 
@@ -360,7 +361,7 @@ class Aide(QDialog):
         h.addWidget(self.pages, 1)
         rac = [("Entrée", "Effacer"), ("Espace", "Lire ou arrêter la vidéo"), ("← et →", "Image précédente, image suivante (avec Maj : de dix en dix)"),
                ("I et O", "Le passage commence ici, finit ici"), ("S  R  L  B  E", "Clic, Cadre, Lasso, Pinceau, Gomme"), ("[ et ]", "Pinceau plus petit, plus grand"),
-               ("+  -  0", "Agrandir, réduire, tout voir"), (CMD + "Z", "Annuler"), (CMD + "O", "Ouvrir un fichier"), (CMD + "S", "Enregistrer"),
+               ("+  -  0", "Agrandir, réduire, tout voir"), (CMD + "Z", "Annuler"), (CMD + "O", "Ouvrir un fichier"), (CMD + "S", "Enregistrer le résultat, ou le projet s'il n'y en a pas encore"),
                ("Échap", "Arrêter le calcul"), ("F1", "Ouvrir cette aide")]
         chapitres = [
             ("Premiers pas", "Quatre gestes suffisent", [
@@ -388,6 +389,12 @@ class Aide(QDialog):
                 ligne(icone("logo"), "Un logo transparent", "On voit un peu au travers. En étudiant des centaines d'images, l'application calcule son voile et le retire, comme on ôte un filtre."),
                 ligne(icone("titre"), "Un titre ou une étiquette", "Il cache le même endroit tout le temps qu'il est affiché. Le décor est donc imaginé, image par image. Derrière des lettres fines, cela ne se voit presque pas. Derrière une grande étiquette, un léger flou peut rester."),
                 texte("Tout se calcule sur votre ordinateur. Aucun fichier n'est envoyé sur Internet.", "gras")]),
+            ("Plusieurs vidéos, projets", "Travailler sans surveiller", [
+                ligne(icone("file"), "Préparer plusieurs vidéos", "Désignez ce qu'il faut effacer, puis « Mettre en file d'attente ». Ouvrez la vidéo suivante et recommencez. « Lancer la file » les traite l'une après l'autre, la nuit par exemple."),
+                ligne(icone("logo"), "Le même logo dans toute une série", "Sélectionnez le logo dans un épisode, puis choisissez « Appliquer à d'autres vidéos » dans le menu Traitement. Il sera retiré au même endroit dans chacune."),
+                ligne(icone("retour"), "Reprendre plus tard", "Votre dernier travail vous attend à l'accueil. Pour garder plusieurs travaux, choisissez « Enregistrer le projet » dans le menu Fichier. Un calcul arrêté reprend où il en était."),
+                ligne(icone("photo"), "Une copie fidèle", "Seul le passage retouché est recalculé. Le reste de la vidéo est recopié à l'identique, avec toutes les pistes son, les sous-titres et les chapitres. Le fichier fini est relu et comparé à l'original."),
+                ligne(icone("rect"), "Choisir le format", "MP4 H.264 convient presque toujours. H.265 est plus léger, ProRes sert à continuer dans un logiciel de montage. Ces deux-là demandent de réécrire toute la vidéo : c'est plus long.")]),
             ("Petit lexique", "Les mots de l'application", [ligne(None, t, d) for t, d in LEXIQUE]),
             ("Raccourcis du clavier", "Pour aller plus vite", [self._raccourcis(rac)]),
         ]
