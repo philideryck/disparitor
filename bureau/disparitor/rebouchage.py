@@ -90,11 +90,17 @@ class Reboucheur:
 
 
 class Incrustation:
-    """Un texte incrusté de l'image a à l'image b, de tracé `encre` (masque de l'image entière), à retirer au fil du rendu."""
+    """Un texte incrusté de l'image a à l'image b, de tracé `encre` (masque de l'image entière), à retirer au fil du rendu.
+    vifs : de quoi suivre les lettres d'un titre qui bouge ou s'écrit peu à peu (voir incruste.traits_du_moment)."""
 
-    def __init__(self, v, encre, a, b, verifier=lambda: None):
-        self.encre, self.a, self.b = encre, a, b
-        self.r = Reboucheur(zone_utile(encre, v.w, v.h), verifier=verifier)
+    def __init__(self, v, encre, a, b, verifier=lambda: None, vifs=()):
+        self.encre, self.a, self.b, self.vifs = encre, a, b, vifs
+        tout = encre
+        for vif in vifs:  # le texte bouge : on surveille partout où il passe
+            from .incruste import masque_lignes
+            tout = tout | masque_lignes([c for _, l in vif["vues"] for c in l], v.w, v.h, 0.4 * vif["ht"])
+        self.bord = max(5, v.w / 190)
+        self.r = Reboucheur(zone_utile(tout, v.w, v.h), verifier=verifier)
         self.vu = None
 
     def retirer(self, i, px):
@@ -106,5 +112,11 @@ class Incrustation:
         g = cv2.cvtColor(cv2.resize(px, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
         coupe = self.vu is None or self.vu[0] != i - 1 or changement_de_plan(self.vu[1], g)
         self.vu = i, g
-        self.r.traiter(px, self.encre, coupe)
+        trou = self.encre
+        for vif in self.vifs:
+            from .incruste import traits_du_moment
+            t = traits_du_moment(vif, i, px)
+            if t is not None and (t & (trou == 0)).any():
+                trou = trou | I.dilater(t.astype(np.uint8), self.bord)
+        self.r.traiter(px, trou, coupe)
         return True

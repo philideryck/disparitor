@@ -120,10 +120,11 @@ class _Moteur:
         self._video(chemin)
         return [emballer(m) for m in logo.reperer(self.v, self.verifier)]
 
-    def examiner(self, chemin, i, zone, w, h):
+    def examiner(self, chemin, i, zone, w, h, clic=False):
         """La zone (x0, y0, x1, y1) de l'image i est-elle un texte ou une étiquette incrustés ? None si non, sinon
         {a, b : images où l'incrustation est affichée ; encre : son tracé exact, emballé ; masque : le même à la taille
-        w × h de l'affichage ; permanent : elle dure toute la vidéo}."""
+        w × h de l'affichage ; permanent : elle dure toute la vidéo ; texte : ce qui y est écrit ; vifs : voir incruste}.
+        clic : la zone vient d'un simple clic ; toutes les lignes du titre cliqué sont prises."""
         import numpy as np
         from . import image, incruste
         self._video(chemin)
@@ -134,17 +135,24 @@ class _Moteur:
         if not m.any():
             return None
         try:
-            r = incruste.examiner(v, i, m, lambda p: None, self.verifier)
+            img = v.image(i)
+            lignes = incruste.lignes_touchees(img, (x0, y0, x1, y1), clic)
+            texte, lisible = incruste.dire(img, lignes) if lignes else ("", False)
+            if not lisible:
+                lignes = []
+            x0, y0, x1, y1 = incruste.zone_de(lignes, (x0, y0, x1, y1), v.w, v.h) if lignes else (x0, y0, x1, y1)
+            m[max(0, y0):min(v.h, y1), max(0, x0):min(v.w, x1)] = 1
+            r = incruste.examiner(v, i, m, lambda p: None, self.verifier, lignes=lignes)
         except image.Annulation:
             raise
         except Exception:  # un examen qui échoue ne doit pas gêner la sélection ordinaire
             return None
         if r is None:
             return None
-        return dict(a=r["a"], b=r["b"], permanent=r["permanent"], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)))
+        return dict(a=r["a"], b=r["b"], permanent=r["permanent"], texte=texte, vifs=[r["vif"]] if r["vif"] else [], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)))
 
     def textes(self, chemin, a, b, w, h, logos=()):
-        """Les textes et étiquettes affichés un moment entre a et b. Liste de {a, b, i, sur, encre, masque (w × h), vignette}.
+        """Les textes et étiquettes affichés un moment entre a et b. Liste de {a, b, i, sur, texte, vifs, encre, masque (w × h), vignette}.
         logos : masques emballés des incrustations permanentes, à laisser de côté."""
         import numpy as np
         from . import image, incruste
@@ -157,12 +165,12 @@ class _Moteur:
             vue, m = image.redim(v.image(r["i"]), *t).astype(np.float32), image.redim_masque(r["encre"], *t) > 0
             vue[~m] *= 0.5  # ce qui sera effacé ressort sur une image assombrie
             vue[m] = vue[m] * 0.4 + np.float32([255, 74, 52]) * 0.6
-            l.append(dict(a=r["a"], b=r["b"], i=r["i"], sur=r["sur"], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)),
+            l.append(dict(a=r["a"], b=r["b"], i=r["i"], sur=r["sur"], texte=r["texte"], vifs=[r["vif"]] if r["vif"] else [], encre=emballer(r["encre"]), masque=emballer(image.redim_masque(r["encre"], w, h)),
                           vignette=vue.clip(0, 255).astype(np.uint8)))
         return sorted(l, key=lambda r: r["a"])
 
     def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=(), incrustes=()):
-        """incrustes[q] : None, ou (première image, dernière image, tracé emballé) si l'objet q est un texte ou une étiquette
+        """incrustes[q] : None, ou (première image, dernière image, tracé emballé, vifs) si l'objet q est un texte ou une étiquette
         incrustés, reconnus par examiner."""
         from . import image, incruste, logo, rebouchage, video
         self._video(chemin)
@@ -176,11 +184,11 @@ class _Moteur:
         logos, mobiles, textes = [], [], []
         for q, p in enumerate(pistes):
             if q < len(incrustes) and incrustes[q]:
-                ia, ib, encre = incrustes[q]
+                ia, ib, encre, *vifs = incrustes[q]
                 ia, ib, encre = max(a, ia), min(b, ib), deballer(encre)
                 if ia <= ib and encre is not None and encre.shape == (self.v.h, self.v.w):
                     # rebouchée d'après ce qui l'entoure, image par image : aucune autre image ne montre le décor qu'elle cache
-                    textes.append(rebouchage.Incrustation(self.v, large(encre), ia, ib, self.verifier))
+                    textes.append(rebouchage.Incrustation(self.v, large(encre), ia, ib, self.verifier, vifs[0] if vifs else ()))
                 continue
             if q < len(fixes) and fixes[q]:
                 m = None

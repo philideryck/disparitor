@@ -18,7 +18,10 @@ SOURCES = {
   'migan': HF + 'andraniksargsyan/migan/resolve/main/migan.onnx',  # MIT
   'sam_enc': HF + 'Xenova/slimsam-77-uniform/resolve/main/onnx/vision_encoder.onnx',  # Apache-2.0
   'sam_dec': HF + 'Xenova/slimsam-77-uniform/resolve/main/onnx/prompt_encoder_mask_decoder.onnx',
+  'texte_det': HF + 'PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx',  # Apache-2.0
+  'texte_lec': HF + 'PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx',  # Apache-2.0
 }
+LETTRES = SOURCES['texte_lec'].replace('.onnx', '.yml')  # l'alphabet du modèle de lecture
 SORTIE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'modeles')
 os.makedirs(SORTIE, exist_ok=True)
 TMP = tempfile.mkdtemp()
@@ -31,11 +34,13 @@ def telecharger(m):
 # Dimensions figées : le graphe se simplifie et tourne mieux.
 def figer(M,sh):
   del M.graph.value_info[:]
+  poids={t.name for t in M.graph.initializer}  # certains modèles déclarent leurs constantes comme des entrées
+  for i in [i for i in M.graph.input if i.name in poids]: M.graph.input.remove(i)
   for i in M.graph.input:
     if i.name in sh:
-      for d,v in zip(i.type.tensor_type.shape.dim,sh[i.name]):
+      for k,(d,v) in enumerate(zip(i.type.tensor_type.shape.dim,sh[i.name])):
         if v: d.ClearField('dim_param'); d.dim_value=v
-        else: d.ClearField('dim_value'); d.dim_param='libre'
+        else: d.ClearField('dim_value'); d.dim_param=f'libre{k}' if i.name=='x' else 'libre'
 def constantes(M):
   for n in M.graph.node:
     if n.op_type=='Constant': yield n, nh.to_array(n.attribute[0].t), (lambda v,n=n: n.attribute[0].t.CopyFrom(nh.from_array(v)))
@@ -61,13 +66,19 @@ def sam_dec(M,_): # accepte une empreinte de n'importe quelle taille
   for i in (2,3): d=[x for x in M.graph.output if x.name=='pred_masks'][0].type.tensor_type.shape.dim[i+1]; d.ClearField('dim_value'); d.dim_param='libre'
   figer(M,{'input_points':[1,1,None,2],'input_labels':[1,1,None],'image_embeddings':[1,256,None,None],'image_positional_embeddings':[1,256,None,None]})
 peintre=lambda M,N: figer(M,{'image':[1,3,N,N],'mask':[1,1,N,N]})
-VARIANTES={'lama':(peintre,[256]),'migan':(peintre,[512]),'sam_enc':(sam_enc,[224,448,672,1024]),'sam_dec':(sam_dec,[0])}
+def lettres():
+  import yaml
+  with urllib.request.urlopen(LETTRES) as r: d=yaml.safe_load(r.read())
+  open(os.path.join(SORTIE,'lettres.json'),'w',encoding='utf-8').write(json.dumps([str(c) for c in d['PostProcess']['character_dict']],ensure_ascii=False))
+def texte_det(M,_): figer(M,{'x':[1,3,None,None]})
+def texte_lec(M,_): figer(M,{'x':[1,3,48,None]}); lettres()
+VARIANTES={'texte_det':(texte_det,[0]),'texte_lec':(texte_lec,[0]),'lama':(peintre,[256]),'migan':(peintre,[512]),'sam_enc':(sam_enc,[224,448,672,1024]),'sam_dec':(sam_dec,[0])}
 import sys
 for m,(adapter,tailles) in VARIANTES.items():
   if len(sys.argv)>1 and m not in sys.argv[1:]: continue
   f=telecharger(m); seen={};tens=[];blob=bytearray();off=0;graphes=[]
   for N in tailles:
-    M=onnx.load(f); adapter(M,N); onnx.save(M,TMP+'/x.onnx')
+    M=onnx.load(f); M.ir_version=max(8,M.ir_version); adapter(M,N); onnx.save(M,TMP+'/x.onnx')
     so=o.SessionOptions(); so.graph_optimization_level=o.GraphOptimizationLevel.ORT_ENABLE_BASIC; so.optimized_model_filepath=TMP+'/y.onnx'
     so.log_severity_level=3
     o.InferenceSession(TMP+'/x.onnx',so,providers=['CPUExecutionProvider'])

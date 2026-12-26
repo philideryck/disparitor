@@ -147,6 +147,28 @@ class Lecteur:
         finally:
             c.close()
 
+    def echantillons(self, a, b, pas, cote=None):
+        """Une image sur `pas` environ entre a et b : (numéro, tableau RVB). Les images que rien ne suit ne sont pas décodées."""
+        c = av.open(self.chemin)
+        try:
+            p = c.streams[self.piste]
+            cc = getattr(p, "cctx", p)
+            cc.thread_type = "AUTO"
+            if pas > 4:
+                cc.skip_frame = "NONREF"
+            if a > 0:
+                c.seek(max(0, self.pts[a]) if self.pts[a] >= 0 else self.pts[a], stream=p, backward=True, any_frame=False)
+            voulu = a
+            for f in self._decoder_de(c, p):
+                i = self._numero(f)
+                if i > b:
+                    return
+                if i >= voulu:
+                    yield i, self._rvb(f, cote)
+                    voulu = i - (i - a) % pas + pas
+        finally:
+            c.close()
+
     @staticmethod
     def _decoder_de(c, p):
         for q in c.demux(p):

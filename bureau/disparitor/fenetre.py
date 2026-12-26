@@ -81,7 +81,7 @@ class Objet:
     piste: tuple = None                        # (première image, masques emballés)
     a_jour: bool = False
     auto: bool = False                         # « fixe » a été choisi par l'application, en reconnaissant un logo
-    inc: dict = None                           # texte ou étiquette incrustés : {a, b, encre, i, m}, donnés par l'examen de la zone
+    inc: dict = None                           # texte ou étiquette incrustés : {a, b, encre, i, m, texte, vifs}, donnés par l'examen de la zone
     incs: list = field(default_factory=list)   # ses états précédents (avant une retouche), pour annuler
 
     @property
@@ -1439,16 +1439,17 @@ class Fenetre(QMainWindow):
                 if o.cles and not o.fixe:
                     self.ajouter_objet()
                 return self._designer_logo(m)
-            a, b, encre, cible = r["a"], r["b"], r["encre"], o
+            a, b, encre, cible, dit, vifs = r["a"], r["b"], r["encre"], o, r["texte"], r["vifs"]
             if inc:  # une seconde étiquette désignée sur la même image : elle rejoint la première
                 a, b, m = min(a, inc["a"]), max(b, inc["b"]), m | inc["m"]
-                encre = self._emballer(deballer(encre) | deballer(inc["encre"]))
+                encre, vifs = self._emballer(deballer(encre) | deballer(inc["encre"])), inc["vifs"] + vifs
+                dit = inc["texte"] if dit in inc["texte"] else f"{inc['texte']} {dit}".strip()
             elif set(o.cles) - {i}:  # l'objet courant est déjà pris ailleurs : l'incrustation devient un objet à part
                 self._appliquer(o, i, avant)
                 self.ajouter_objet()
                 cible = self.objet
             self.poser(m, None if cible is not o else avant)
-            cible.inc, cible.fixe, cible.auto = dict(a=a, b=b, encre=encre, i=i, m=m), True, True
+            cible.inc, cible.fixe, cible.auto = dict(a=a, b=b, encre=encre, i=i, m=m, texte=dit, vifs=vifs), True, True
             self._passage_des_incrustations()
             t0 = self.ts[0]
             # le tracé touche franchement un bord du cadre : le texte continue sans doute au-delà
@@ -1458,11 +1459,11 @@ class Fenetre(QMainWindow):
             if coupe:
                 self.annoncer("Texte reconnu, mais il dépasse peut-être du cadre. S'il manque des lettres, tracez un second cadre autour d'elles : elles rejoindront le texte.", 20000)
             elif not self.lecon:
-                self.annoncer(f"Texte incrusté reconnu : il sera effacé de {horloge(self.ts[a] - t0)} à {horloge(self.ts[b] - t0)}, "
+                self.annoncer((f"Texte incrusté reconnu, « {dit} » : il sera" if dit else "Texte incrusté reconnu : il sera") + f" effacé de {horloge(self.ts[a] - t0)} à {horloge(self.ts[b] - t0)}, "
                               "du moment où il apparaît à celui où il disparaît. Lancez l'effacement.", 15000)
             self.refaire_calques()
             self.actualiser()
-        self.demander("examiner", str(self.chemin), i, zone, self.mw, self.mh, ok=ok, ko=fin)
+        self.demander("examiner", str(self.chemin), i, zone, self.mw, self.mh, bool(clic), ok=ok, ko=fin)
 
     def _passage_des_incrustations(self):
         """Le passage couvre les incrustations reconnues : rien à régler à la main."""
@@ -1570,7 +1571,7 @@ class Fenetre(QMainWindow):
             QTimer.singleShot(0, self._vignettes)
         self._travailler("Reconstruction du décor", "rendre", str(self.chemin), a, b, [o.piste[1][a - o.piste[0]:b - o.piste[0] + 1] for o in objets], str(sortie),
                          self.p["margeVideo"], self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], [o.fixe for o in objets],
-                         [(x["a"], x["b"], x["encre"]) if (x := self.incruste(o)) else None for o in objets], ok=ok)
+                         [(x["a"], x["b"], x["encre"], x["vifs"]) if (x := self.incruste(o)) else None for o in objets], ok=ok)
 
     def essayer(self):
         """Une seconde de résultat autour de l'image affichée, ou à défaut autour de l'image où l'objet a été désigné."""
@@ -1702,7 +1703,7 @@ class Fenetre(QMainWindow):
                 self.objets.append(Objet(n, St.OBJETS[(n - 1) % len(St.OBJETS)]))
             o = self.objets[-1]
             o.cles, o.piste, o.fixe, o.auto, o.a_jour = {t["i"]: m}, None, True, True, False
-            o.inc = dict(a=t["a"], b=t["b"], encre=t["encre"], i=t["i"], m=m)
+            o.inc = dict(a=t["a"], b=t["b"], encre=t["encre"], i=t["i"], m=m, texte=t["texte"], vifs=t["vifs"])
             premier = premier or o
         if premier is None:
             return
@@ -1936,8 +1937,12 @@ class Fenetre(QMainWindow):
             l.setSpacing(2)
             n = len(o.cles)
             inc = self.incruste(o)
-            etat = "à désigner" if not n else f"texte à {horloge(self.ts[inc['a']] - self.ts[0])}" if inc else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
-            b = QPushButton(f"{o.nom}, {etat}", objectName="objet", checkable=True, checked=k == self.actif)
+            debut = inc and horloge(self.ts[inc["a"]] - self.ts[0])
+            etat = "à désigner" if not n else f"texte à {debut}" if inc else "fixe" if o.fixe else "suivi prêt" if o.a_jour else f"{n} image désignée" if n == 1 else f"{n} images désignées"
+            nom = f"{o.nom}, {etat}"
+            if inc and inc["texte"]:  # ce qui y est écrit le désigne mieux qu'un numéro
+                nom = f"{QFontMetrics(self.font()).elidedText(inc['texte'], Qt.ElideRight, 150)}, à {debut}"
+            b = QPushButton(nom, objectName="objet", checkable=True, checked=k == self.actif)
             p = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
             p.fill(0)
             q = QPainter(p)
@@ -1949,7 +1954,7 @@ class Fenetre(QMainWindow):
             b.setIcon(QIcon(QPixmap.fromImage(p)))
             b.setIconSize(QSize(12, 12))
             b.clicked.connect(lambda _=0, k=k: self._voir_objet(k))
-            b.setToolTip("Cliquez pour le voir à l'image")
+            b.setToolTip((f"« {inc['texte']} »\n" if inc and inc["texte"] else "") + "Cliquez pour le voir à l'image")
             l.addWidget(b, 1)
             if len(self.objets) > 1:
                 l.addWidget(outil("croix", f"Retirer {o.nom}", lambda k=k: self.retirer_objet(k), 16))

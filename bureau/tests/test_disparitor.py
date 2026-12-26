@@ -595,11 +595,10 @@ def test_textes_trouves_tout_seuls(clip_titre, clip):
     v = V.Lecteur(clip_titre)
     l = incruste.reperer(v, 0, NT - 1)
     v.fermer()
-    # la recherche dit où et quand un texte s'affiche. Son tracé peut rester incomplet (ici, lettres énormes sur un décor très
-    # contrasté) : l'utilisateur le voit sur la vignette et le complète d'un cadre ou au pinceau
-    for o, (a, b), part in ((ot, TITRE, 0.35), (oe, ETIQ, 0.6)):
-        r = [r for r in l if r["encre"][o > 0.5].mean() > part]
-        assert len(r) == 1 and abs(r[0]["a"] - a) <= 1 and abs(r[0]["b"] - b) <= 1 and a <= r[0]["i"] <= b, [(x["a"], x["b"], x["zone"]) for x in l]
+    assert [r["texte"] for r in l] == ["Nom", "TITRE"] and all(r["sur"] and not r["permanent"] for r in l), [(x["a"], x["b"], x["texte"], x["zone"]) for x in l]
+    for r, o, (a, b) in zip(l, (oe, ot), (ETIQ, TITRE)):  # lu, daté et tracé en entier, l'étiquette avec son aplat
+        assert abs(r["a"] - a) <= 1 and abs(r["b"] - b) <= 1 and a <= r["i"] <= b, (r["texte"], r["a"], r["b"])
+        assert r["encre"][o > 0.5].mean() > 0.97 and r["encre"].sum() < 3 * (o > 0.5).sum(), r["texte"]
     v = V.Lecteur(clip)
     assert incruste.reperer(v, 0, N - 1) == []           # un objet qui passe devant un décor immobile n'est pas un texte
     v.fermer()

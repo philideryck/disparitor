@@ -501,6 +501,13 @@ class Trouvailles(QDialog):
             i.setAccessibleName(c.text())
             i.clicked.connect(c.toggle)
             l.addWidget(i)
+            if t["texte"]:
+                e = texte("", "gras")
+                e.setWordWrap(False)
+                e.setText(e.fontMetrics().elidedText(t["texte"], Qt.ElideRight, round(p.width() / 2)))
+                e.setToolTip(t["texte"])
+                i.setAccessibleName(f"{t['texte']}. {c.text()}")
+                l.addWidget(e)
             l.addWidget(c)
             self.cases.append(c)
             g.addWidget(f, k // 2, k % 2, Qt.AlignTop | Qt.AlignLeft)
