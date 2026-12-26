@@ -311,7 +311,7 @@ def _d_apres_lignes(encre, fond, etal, lignes):
         if not lettres.any():
             garde |= masque_lignes([c], w, h, 0.3 * ht) > 0
             continue
-        garde |= I.dilater(lettres.astype(np.uint8), max(3, 0.08 * ht)) > 0  # le tracé reste au plus près des lettres
+        garde |= I.dilater(lettres.astype(np.uint8), max(4, 0.16 * ht)) > 0  # le tracé reste au plus près des lettres
         if encre[lettres].mean() < 0.9:
             plus |= lettres
     if etiquette:  # l'étiquette va plus loin que ses lignes : on garde les morceaux qui les touchent

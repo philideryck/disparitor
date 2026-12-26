@@ -117,6 +117,6 @@ class Incrustation:
             from .incruste import traits_du_moment
             t = traits_du_moment(vif, i, px)
             if t is not None and (t & (trou == 0)).any():
-                trou = trou | I.dilater(t.astype(np.uint8), self.bord)
+                trou = trou | I.dilater(t.astype(np.uint8), max(self.bord, 0.12 * vif["ht"]))
         self.r.traiter(px, trou, coupe)
         return True
