@@ -29,6 +29,29 @@ def deballer(e):
     return m
 
 
+def empreinte(*x):
+    """Un nom qui ne dépend que du contenu : deux demandes identiques partagent le même dossier de travail."""
+    import hashlib
+    h = hashlib.sha256()
+
+    def lire(x):
+        if isinstance(x, dict):
+            h.update(b"d%d" % len(x))
+            for k in sorted(x, key=repr):
+                lire(k)
+                lire(x[k])
+        elif isinstance(x, (list, tuple)):
+            h.update(b"l%d" % len(x))
+            for y in x:
+                lire(y)
+        elif isinstance(x, bytes):
+            h.update(b"b%d" % len(x) + x)
+        else:
+            h.update(repr(x).encode() + b";")
+    lire(x)
+    return h.hexdigest()[:24]
+
+
 # ---------- Côté calcul ----------
 
 class _Moteur:
@@ -169,11 +192,20 @@ class _Moteur:
                           vignette=vue.clip(0, 255).astype(np.uint8)))
         return sorted(l, key=lambda r: r["a"])
 
-    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=(), incrustes=()):
+    def rendre(self, chemin, a, b, pistes, sortie, marge, ia_seule, qualite, extrait, son, fixes=(), incrustes=(), ecriture=None):
         """incrustes[q] : None, ou (première image, dernière image, tracé emballé, vifs) si l'objet q est un texte ou une étiquette
-        incrustés, reconnus par examiner."""
-        from . import image, incruste, logo, rebouchage, video
+        incrustés, reconnus par examiner.
+        ecriture : {format, fidelite, recopie, travaux}, voir le module ecriture ; travaux : dossier où garder le calcul en cours."""
+        from . import __version__, image, incruste, logo, rebouchage, video
         self._video(chemin)
+        reglages = dict(ecriture or {})
+        travaux, dossier = reglages.pop("travaux", None), None
+        if travaux:
+            f = os.stat(chemin)
+            dossier = os.path.join(travaux, empreinte(__version__, os.path.abspath(chemin), f.st_size, f.st_mtime_ns, a, b, pistes, marge, ia_seule, qualite, extrait,
+                                                      fixes, incrustes, {k: x for k, x in reglages.items() if k != "recopie"}))
+            os.makedirs(dossier, exist_ok=True)
+            os.utime(dossier)
         if not any(m is not None for p in pistes for m in p):
             raise image.Refus("Rien n'est sélectionné sur ce passage. Désignez d'abord l'objet à effacer.")
         elargi = max(0, marge - 11) * self.v.w / 1000  # au-delà de la marge habituelle, le tracé des textes s'élargit aussi (ombre portée)
@@ -213,6 +245,7 @@ class _Moteur:
                     continue
             mobiles.append(p)  # un objet de la scène, même immobile : son décor se retrouve dans les autres images
         pistes = mobiles
+        vus = [any(p[k] is not None for p in pistes) for k in range(b - a + 1)]
 
         def unions_de(an):
             unions = []
@@ -229,8 +262,30 @@ class _Moteur:
         def apercu(i, px):
             e = 480 / max(px.shape[:2])
             self.envoyer("apercu", image.redim(px, max(1, round(px.shape[1] * e)), max(1, round(px.shape[0] * e))))
-        return video.rendre(self.v, a, b, self._ouvrir, unions_de if pistes else None, sortie, marge, ia_seule, qualite, extrait, son, self.progres,
-                            self.verifier, apercu, logos, textes)
+        r = video.rendre(self.v, a, b, self._ouvrir, unions_de if pistes else None, sortie, marge, ia_seule, qualite, extrait, son, self.progres,
+                            self.verifier, apercu, logos, textes, vus, dossier=dossier, reprise=lambda p: self.envoyer("reprise", p), **reglages)
+        return dict(r, travail=dossier)
+
+    def traiter(self, d):
+        """Un travail de la file d'attente, du suivi à l'écriture. d : voir projet.demande."""
+        from . import image
+        if not os.path.isfile(d["chemin"]):
+            raise image.Refus("La vidéo d'origine est introuvable. A-t-elle été déplacée, ou son disque débranché ?")
+        if d["ecriture"].get("travaux"):
+            os.makedirs(d["ecriture"]["travaux"], exist_ok=True)
+        self._video(d["chemin"])
+        n = len(self.v)
+        a, b = max(0, d["a"]), n - 1 if d["b"] is None else d["b"]
+        if b >= n or a > b or d["forme"] and abs(self.v.w * d["forme"][1] - self.v.h * d["forme"][0]) > 0.02 * self.v.w * d["forme"][1]:
+            raise image.Refus("La vidéo d'origine n'est plus la même que lorsque ce travail a été préparé.")
+        objets = d["objets"]
+        faire = [k for k, o in enumerate(objets) if o["piste"] is None]
+        pistes = [o["piste"] for o in objets]
+        if faire:
+            for k, p in zip(faire, self.suivre(d["chemin"], a, b, [{"fixe": objets[k]["fixe"], "cles": objets[k]["cles"]} for k in faire])):
+                pistes[k] = p
+        return self.rendre(d["chemin"], a, b, pistes, d["sortie"], d["marge"], d["ia_seule"], d["qualite"], d["extrait"], d["son"], [o["fixe"] for o in objets],
+                           [o["inc"] for o in objets], d["ecriture"])
 
 
 def _boucle(tuyau, arret, journal):

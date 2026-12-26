@@ -10,6 +10,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from . import style as St
+from .ecriture import pourquoi_pas_copier
 from .image import Refus
 from .video import Lecteur
 
@@ -103,7 +104,7 @@ class Defileur(QThread):
             return self.refusee.emit(str(e))
         except Exception as e:  # fichier abîmé au-delà de ce que FFmpeg sait dire
             return self.refusee.emit(f"Cette vidéo n'est pas lisible : {e}")
-        self.ouverte.emit(dict(w=v.w, h=v.h, ts=v.ts, ips=v.ips, fin=v.fin, son=v.son is not None))
+        self.ouverte.emit(dict(w=v.w, h=v.h, ts=v.ts, ips=v.ips, fin=v.fin, son=bool(v.sons), codec=v.source["codec"], sans_copie=pourquoi_pas_copier(v, "h264")))
         while True:
             with self.c:
                 while self.voulu is None and self.lecture is None and not self.fini:

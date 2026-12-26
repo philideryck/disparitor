@@ -46,7 +46,7 @@ def principal():
     p.setColor(QPalette.WindowText, QColor(St.TEXTE))
     app.setPalette(p)
     app.setWindowIcon(QIcon(St.logo(256, True)))
-    app.setStyleSheet(St.QSS.replace("COCHE", (St.DOSSIER / "coche.svg").as_posix()))
+    app.setStyleSheet(St.feuille())
 
     d = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
     journal = d / "journal.txt"
@@ -61,7 +61,7 @@ def principal():
         journal = None
 
     from .fenetre import Fenetre
-    w = Fenetre(journal=journal and str(journal))
+    w = Fenetre(journal=journal and str(journal), donnees=journal and d)
     app.fenetre = w
 
     def imprevu(t, e, tb):  # une erreur imprévue ne ferme jamais la fenêtre

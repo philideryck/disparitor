@@ -313,7 +313,8 @@ def test_long_passage_par_morceaux(clip_long, tmp_path, monkeypatch):
              sortie, 11, False, "rapide", True, False, lambda e, p: etapes.append((e, p)), lambda: None)
     assert [d for d, _ in vus] == sorted(d for d, _ in vus) and vus[0][0] == a and vus[-1][1] == b
     assert all(vus[k][1] + 1 == vus[k + 1][0] for k in range(len(vus) - 1))
-    assert {e for e, _ in etapes} == {"rendu"} and [p for _, p in etapes] == sorted(p for _, p in etapes) and etapes[-1][1] == 1
+    faits = [p for e, p in etapes if e == "rendu"]
+    assert {e for e, _ in etapes} == {"rendu", "assemblage", "controle"} and faits == sorted(faits) and faits[-1] == 1
     r = V.Lecteur(sortie)
     assert len(r) == b - a + 1
     for k in range(a, b + 1):

@@ -25,6 +25,9 @@ EXPLICATIONS = {
     "ecriture": "J'efface, image par image, et j'écris la nouvelle vidéo. L'aperçu ci-dessus montre où j'en suis.",
     "rendu": "J'efface, image par image, et j'écris la nouvelle vidéo. L'aperçu ci-dessus montre où j'en suis.",
     "logo": "J'étudie la transparence du logo sur de nombreuses images, pour retirer son voile.",
+    "raccord": "Je vérifie, sur un petit morceau, que le reste de votre vidéo peut être recopié sans être recalculé.",
+    "assemblage": "Je réunis les images refaites, celles d'origine, le son et les sous-titres.",
+    "controle": "Je relis le fichier fini et je le compare à l'original.",
     "textes": "Je repère ce qui reste immobile à l'écran pendant que le décor bouge : c'est ainsi que se trahit un texte ajouté.",
 }
 

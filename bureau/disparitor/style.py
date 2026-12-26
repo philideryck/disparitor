@@ -36,6 +36,7 @@ ICONES = {
     "logo": '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="16.500" cy="9.500" r="2" fill="COULEUR"/>',
     "photo": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="15.500" cy="9" r="1.200"/>',
     "aide": '<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500c0-3.300 5-3.300 5 0 0 2-2.500 2-2.500 4M12 16.800v.2"/>',
+    "file": '<path d="M4 6h16M4 12h16M4 18h9"/><path d="m16 15 5 3-5 3z" fill="COULEUR"/>',
     "essai": '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.500 2M9.500 2.500h5"/>',
 }
 LOGO = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">FOND<circle cx="13" cy="16" r="10" fill="#1e3a5f"/>'
@@ -70,6 +71,11 @@ def logo(cote, fond=False):
 def charger_polices():
     for f in DOSSIER.glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(f))
+
+
+def feuille():
+    """La feuille de style, avec le chemin de ses images."""
+    return QSS.replace("COCHE", (DOSSIER / "coche.svg").as_posix()).replace("FLECHE", (DOSSIER / "fleche.svg").as_posix())
 
 
 def teinte(c, a):
@@ -161,6 +167,19 @@ QPushButton[genre="lienclair"] {{ background: transparent; color: {CLAIR}; paddi
 #petite {{ color: {DOUX}; font-size: 13px; }}
 #recent {{ background: transparent; font-weight: 500; color: {BLEU2}; text-align: left; padding: 6px 8px; }}
 #recent:hover {{ background: {PALE}; }}
+QMenuBar {{ background: #ffffff; border-bottom: 1px solid {BORD}; padding: 2px 8px; }}
+QMenuBar::item {{ background: transparent; padding: 6px 11px; border-radius: 6px; }}
+QMenuBar::item:selected {{ background: {CLAIR}; }}
+QMenu::item:disabled {{ color: #a9b7c8; }}
+QComboBox {{ background: {PALE}; border: 1px solid {BORD}; border-radius: 9px; padding: 8px 12px; font-weight: 500; }}
+QComboBox:hover {{ background: {CLAIR}; }}
+QComboBox:focus {{ border: 2px solid #6aa5ea; padding: 7px 11px; }}
+QComboBox:disabled {{ color: #a9b7c8; }}
+QComboBox::drop-down {{ border: 0; width: 30px; }}
+QComboBox::down-arrow {{ image: url(FLECHE); width: 14px; height: 14px; }}
+QComboBox QAbstractItemView {{ background: #ffffff; border: 1px solid {BORD}; padding: 4px; selection-background-color: {CLAIR}; selection-color: {TEXTE}; }}
+#reprise {{ background: #fffaf2; border: 1px solid #f0dfc4; border-radius: 12px; }}
+#reprise QLabel {{ background: transparent; }}
 QMenu {{ background: #ffffff; border: 1px solid {BORD}; padding: 6px; }}
 QMenu::item {{ padding: 8px 20px 8px 12px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {CLAIR}; }}

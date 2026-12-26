@@ -1,5 +1,6 @@
 """Fenêtre principale."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -9,15 +10,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QLockFile, QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, exemples, veille
+from . import __version__, exemples, projet, veille
 from . import guide as Gu
+from . import lots as Lo
 from . import photo as Ph
+from . import reglages as Re
 from . import style as St
+from .ecriture import FORMATS
 from .image import Refus, redim, redim_masque
 from .service import Service, deballer
 from .video import MAX_IMAGES
@@ -31,9 +35,12 @@ AIDES = {"clic": "Cliquez sur l'objet à effacer, ou encadrez-le", "pinceau": "P
          "rect": "Tracez un cadre à effacer", "lasso": "Entourez l'objet à effacer", "main": ""}
 ETAPES = {"lecture": "Lecture du passage", "suivi": "Suivi de l'objet", "camera": "Analyse du mouvement de la caméra", "fond": "Reconstruction du décor",
           "ecriture": "Écriture de la vidéo", "effacement": "Reconstruction du décor", "retour": "Suivi de l'objet vers le début du passage",
-          "rendu": "Reconstruction du décor et écriture de la vidéo", "logo": "Étude du logo", "textes": "Recherche des textes"}
+          "rendu": "Reconstruction du décor et écriture de la vidéo", "logo": "Étude du logo", "textes": "Recherche des textes",
+          "raccord": "Essai de raccord", "assemblage": "Assemblage du fichier", "controle": "Contrôle du fichier final"}
 RECHERCHE_MAX = 300  # secondes de vidéo fouillées en une fois
-DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True, "guide": True, "avances": False}
+DEFAUTS = {"outil": "clic", "taille": 40, "marge": 6, "margeVideo": 11, "qualite": "soigne", "sortie": "tout", "son": True, "guide": True, "avances": False,
+           "format": "h264", "fidelite": "fidele", "recopie": True, "dossierSortie": ""}
+DU_PROJET = ("marge", "margeVideo", "qualite", "sortie", "son", "format", "fidelite", "recopie")  # réglages rangés avec chaque projet
 
 
 def touche(t):
@@ -70,6 +77,24 @@ def montrer_dans_dossier(p):
         subprocess.Popen(f'explorer /select,"{p}"')
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(p).parent)))
+
+
+def bilan(r):
+    """Ce qui a été fait, en une ou deux phrases."""
+    n, k = r["images"], r["recalculees"]
+    fr = "{:,}".format
+    t = f"{fr(k)} images refaites, {fr(n - k)} recopiées sans perte." if k < n else f"{fr(n)} images."
+    if r["son_perdu"]:
+        t += " Une piste son n'a pas pu être conservée."
+    if r["sous_titres_perdus"]:
+        t += " Des sous-titres n'ont pas pu être conservés dans ce format."
+    return re.sub(r"(?<=\d),(?=\d)", "\u202f", t)
+
+
+def de_qimage(q):
+    q = q.convertToFormat(QImage.Format_RGBA8888 if q.hasAlphaChannel() else QImage.Format_RGB888)
+    c = 4 if q.hasAlphaChannel() else 3
+    return np.frombuffer(q.constBits(), np.uint8).reshape(q.height(), q.bytesPerLine())[:, :q.width() * c].reshape(q.height(), q.width(), c).copy()
 
 
 @dataclass
@@ -194,7 +219,8 @@ class Curseur(QWidget):
 
 
 class Fenetre(QMainWindow):
-    def __init__(self, reglages=None, journal=None):
+    def __init__(self, reglages=None, journal=None, donnees=None):
+        """donnees : dossier où garder d'une fois sur l'autre le travail en cours, la file d'attente et les calculs interrompus."""
         super().__init__()
         self.setWindowTitle("Disparitor")
         self.setAcceptDrops(True)
@@ -207,9 +233,21 @@ class Fenetre(QMainWindow):
                 self.p[k] = self.reglages.value(k, d, type(d))
             except (TypeError, ValueError):
                 self.p[k] = d
-        if self.p["outil"] not in AIDES:
-            self.p["outil"] = "clic"
+        for k, bons in (("outil", AIDES), ("format", FORMATS), ("fidelite", ("fidele", "legere")), ("sortie", ("tout", "passage")), ("qualite", ("soigne", "rapide"))):
+            if self.p[k] not in bons:
+                self.p[k] = DEFAUTS[k]
         self.dossier = Path(tempfile.mkdtemp(prefix="disparitor-"))
+        self.donnees, self.verrou = self.dossier / "donnees", None
+        if donnees:
+            self.verrou = QLockFile(str(Path(donnees) / "ouvert.lock"))
+            self.verrou.setStaleLockTime(0)
+            if self.verrou.tryLock(0):  # une seconde fenêtre lancée en même temps travaille à part, sans gêner la première
+                self.donnees = Path(donnees)
+        self.travaux, self.f_reprise = self.donnees / "travaux", self.donnees / f"reprise{projet.EXTENSION}"
+        self.journal, self.lot, self.refus, self.ecrit = journal, None, None, False
+        self.file = Lo.File(self.donnees / "file")
+        self.projet = self.signe = self.signe_projet = self.a_restaurer = None
+        self.codec, self.sans_copie = "", None
         self.type = self.photo = self.defileur = self.vig = self.resultat = None
         self.vigs = []
         self.chemin, self.nom, self.occupe, self.cherche, self.lecture = None, "", False, False, False
@@ -237,6 +275,11 @@ class Fenetre(QMainWindow):
         self.anticipe.timeout.connect(self._anticiper)
         self.garde = QTimer(self, singleShot=True, interval=5000)
         self.garde.timeout.connect(self._forcer_arret)
+        self.sauveur = QTimer(self, interval=15000)
+        self.sauveur.timeout.connect(self._sauver)
+        self.sauveur.start()
+        projet.menage(self.travaux)
+        self._montrer_reprise()
         self.actualiser()
 
     # ---------- Construction ----------
@@ -251,7 +294,60 @@ class Fenetre(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._accueil())
         self.pages.addWidget(self._atelier())
+        self.page_file = Lo.PageFile(self)
+        self.pages.addWidget(self.page_file)
         v.addWidget(self.pages, 1)
+        self._menus()
+
+    def _menus(self):
+        """La barre de menus ; sur Mac, elle s'affiche en haut de l'écran."""
+        self.actions = {}
+
+        def menu(nom, *lignes):
+            m = self.menuBar().addMenu(nom)
+            for x in lignes:
+                if x is None:
+                    m.addSeparator()
+                    continue
+                cle, t, clic, *raccourci = x
+                a = m.addAction(t, lambda f=clic: f())
+                a.setMenuRole(a.MenuRole.NoRole)  # Qt déplacerait sinon des lignes d'après leur nom
+                if raccourci:
+                    a.setShortcut(QKeySequence(raccourci[0]))
+                self.actions[cle] = a
+            m.aboutToShow.connect(self._etats_menus)
+            return m
+        menu("Fichier", ("ouvrir", "Ouvrir une photo, une vidéo ou un projet…", self.choisir, QKeySequence.Open), ("coller", "Coller une image", self.coller, QKeySequence.Paste), None,
+             ("enregistrer", "Enregistrer le résultat…", self.enregistrer), ("projet", "Enregistrer le projet", self.enregistrer_projet),
+             ("projet_sous", "Enregistrer le projet sous…", lambda: self.enregistrer_projet(True), "Ctrl+Shift+S"), None, ("accueil", "Revenir à l'accueil", self.accueil),
+             ("preferences", "Préférences…", self.preferences, "Ctrl+,"), ("quitter", "Quitter", self.close, QKeySequence.Quit))
+        menu("Édition", ("annuler", "Annuler", self.annuler, "Ctrl+Z"), ("refaire", "Rétablir", self.refaire, "Ctrl+Shift+Z"), None,
+             ("objet", "Ajouter un autre objet", self.ajouter_objet), ("vider", "Vider la sélection", self.vider))
+        menu("Traitement", ("textes", "Chercher les textes", self.chercher_textes), ("logos", "Sélectionner le logo repéré", self.choisir_logos), ("suivi", "Vérifier le suivi", self.verifier_suivi), None,
+             ("essayer", "Essayer sur une seconde", self.essayer), ("effacer", "Effacer", self.effacer), None,
+             ("en_file", "Mettre en file d'attente", self.mettre_en_file), ("autres", "Appliquer à d'autres vidéos…", self.appliquer_a_d_autres), ("file", "Voir la file d'attente", self.montrer_file))
+        menu("Affichage", ("ajuster", "Ajuster à la fenêtre", lambda: self.toile.ajuster()), ("plus", "Agrandir", lambda: self.toile.zoomer(1.3)), ("moins", "Réduire", lambda: self.toile.zoomer(1 / 1.3)), None,
+             ("comparer", "Comparer avant et après", lambda: self.c_comparer.toggle()), ("guide", "Guide pas à pas", lambda: self._guide(not self.p["guide"])))
+        menu("Aide", ("aide", "Aide illustrée", self.aide, "F1"), *((f"lecon {k}", "Leçon : " + l.nom[0].lower() + l.nom[1:], lambda k=k: self.apprendre(k)) for k, l in Gu.LECONS.items()), None,
+             ("diagnostic", "Enregistrer un diagnostic…", self.enregistrer_diagnostic))
+        for k in ("comparer", "guide"):
+            self.actions[k].setCheckable(True)
+        self.actions["preferences"].setMenuRole(self.actions["preferences"].MenuRole.PreferencesRole)
+        self.actions["quitter"].setMenuRole(self.actions["quitter"].MenuRole.QuitRole)
+
+    def _etats_menus(self):
+        """Ce qui n'a pas de sens pour l'instant est grisé."""
+        A, v, occ, r, ici = self.actions, self.type == "video", self.occupe, self.resultat, self.type and self.pages.currentIndex() == 1
+        sel = bool(ici) and any(m.any() for o in self.objets for m in o.cles.values())
+        repos = bool(ici) and not occ and not self.cherche and not r
+        for k, on in dict(ouvrir=not occ, coller=not occ, enregistrer=ici and self.b_enregistrer.isVisible() and not occ, projet=repos and (sel or self.modifie), projet_sous=repos and (sel or self.modifie),
+                          accueil=self.type and not occ, preferences=not occ, annuler=repos and self.hist, refaire=repos and self.futur, objet=repos and v and sel, vider=repos and sel,
+                          textes=repos and v, logos=repos and v and self.logos, suivi=repos and v and self.b_suivre.isVisible(), essayer=repos and v and sel, effacer=repos and sel,
+                          en_file=repos and v and sel, autres=repos and v and bool(self._zones_fixes()), file=not occ, ajuster=ici, plus=ici, moins=ici,
+                          comparer=ici and self.c_comparer.isVisible(), diagnostic=not occ, **{f"lecon {k}": not occ for k in Gu.LECONS}).items():
+            A[k].setEnabled(bool(on))
+        A["comparer"].setChecked(self.c_comparer.isChecked())
+        A["guide"].setChecked(self.p["guide"])
 
     def _barre(self):
         f = QFrame(objectName="barre")
@@ -266,8 +362,9 @@ class Fenetre(QMainWindow):
         self.l_fichier.setObjectName("fichier")
         self.b_annuler, self.b_refaire = outil("annuler", f"Annuler ({touche('Z')})", self.annuler), outil("refaire", f"Rétablir ({touche('Maj+Z')})", self.refaire)
         self.b_ouvrir = bouton("Ouvrir un fichier", clic=self.choisir)
+        self.b_file = bouton("File d'attente", clic=self.montrer_file, bulle="Les vidéos à traiter l'une après l'autre", ic="file")
         self.b_aide = bouton("Aide", clic=self._menu_aide, bulle="Aide illustrée, leçons, guide pas à pas (F1)", ic="aide")
-        for w in (m, self.l_fichier, self.b_annuler, self.b_refaire, self.b_ouvrir, self.b_aide):
+        for w in (m, self.l_fichier, self.b_annuler, self.b_refaire, self.b_ouvrir, self.b_file, self.b_aide):
             l.addWidget(w)
         return f
 
@@ -306,6 +403,15 @@ class Fenetre(QMainWindow):
         haut.addLayout(g, 11)
         haut.addWidget(self.demo, 9)
         tout.addLayout(haut, 1)
+
+        self.c_reprise = QFrame(objectName="reprise")
+        h = QHBoxLayout(self.c_reprise)
+        h.setContentsMargins(18, 12, 12, 12)
+        self.l_reprise = QLabel(wordWrap=True)
+        h.addWidget(self.l_reprise, 1)
+        h.addWidget(bouton("Reprendre", "petitbleu", self.reprendre))
+        h.addWidget(outil("croix", "Oublier ce travail", self._oublier_reprise, 18))
+        tout.addWidget(self.c_reprise)
 
         def rangee(nom, *cartes):
             tout.addWidget(QLabel(nom, objectName="titrebloc"))
@@ -564,7 +670,11 @@ class Fenetre(QMainWindow):
         self.c_son.toggled.connect(lambda x: self._regler("son", x))
         self.l_sortie = QLabel(objectName="discret", wordWrap=True)
         self.m_sortie = mot("")
-        self.g_sortie = bloc("Fichier final", self.s_sortie, self.m_sortie, self.l_sortie, self.c_son)
+        self.c_format = Re.choix_format()
+        self.c_format.currentIndexChanged.connect(lambda _: (self._regler("format", self.c_format.currentData()), self.actualiser()))
+        self.m_format = mot("")
+        self.b_prefs = bouton("Autres préférences", "lien", self.preferences)
+        self.g_sortie = bloc("Fichier final", self.s_sortie, self.m_sortie, self.l_sortie, self.c_son, self.c_format, self.m_format, self.b_prefs)
         # résultat
         self.l_resultat = QLabel(wordWrap=True)
         self.b_retour = bouton("Revenir à la sélection", clic=self.retour)
@@ -594,8 +704,9 @@ class Fenetre(QMainWindow):
         self.b_essayer = bouton("Essayer sur une seconde", None, self.essayer, "Efface seulement une seconde autour de l'image affichée, pour juger du résultat", "essai")
         self.b_souci = bouton("Le résultat ne me plaît pas", None, self.souci, "Dites ce que vous voyez, je propose le bon réglage")
         self.b_effacer = bouton("Effacer", "rouge", self.effacer, "Entrée")
+        self.b_enfile = bouton("Mettre en file d'attente", "lien", self.mettre_en_file, "Pour préparer plusieurs vidéos et les traiter toutes à la suite, la nuit par exemple")
         self.b_enregistrer = bouton("Enregistrer…", "bleu", self.enregistrer, touche("S"))
-        for q in (self.c_comparer, self.b_souci, self.b_essayer, self.b_effacer, self.b_tout, self.b_enregistrer):
+        for q in (self.c_comparer, self.b_souci, self.b_essayer, self.b_effacer, self.b_enfile, self.b_tout, self.b_enregistrer):
             pl.addWidget(q)
         v.addWidget(p)
         return f
@@ -642,10 +753,15 @@ class Fenetre(QMainWindow):
                 self.l_apercu.show()
                 if neuf:
                     self._placer()
+        elif genre == "reprise":
+            if self.occupe:
+                self.reprise_dite = f"Je reprends le calcul précédent : {round(r[0] * 100)} % étaient déjà faits."
         elif genre == "tombe":
             self._tombe()
         else:
             ok, ko = self.attentes.pop(r[0], (None, None))
+            self.refus = r[1] if genre == "refus" else None
+            garde = genre == "annule" and r[0] == self.travail_num and self.ecrit and not self.lot
             if r[0] == self.travail_num:
                 self._fin_travail()
             if genre == "fini":
@@ -654,8 +770,10 @@ class Fenetre(QMainWindow):
             else:
                 if ko:
                     ko()
-                if genre == "refus" and (ok or ko):
+                if genre == "refus" and (ok or ko) and not (self.lot or self.pages.currentIndex() == 2):
                     self.annoncer(r[1])
+                elif garde:
+                    self.annoncer("Ce qui est déjà calculé est gardé : relancez l'effacement, il reprendra où il s'était arrêté.", 15000)
             self.actualiser()
 
     def _tombe(self, message="Le calcul s'est interrompu, sans doute faute de mémoire. Votre travail est conservé : relancez, "
@@ -665,23 +783,26 @@ class Fenetre(QMainWindow):
         prevenir = any(ok or ko for ok, ko in self.attentes.values())
         ko = [k for _, k in self.attentes.values() if k]
         self.attentes.clear()
+        self.refus = message.split(" Votre travail")[0]
+        lot = self.lot
         self._fin_travail()
         self.cherche = self.examen = False
         if len(self.chutes) > 4:
+            self.lot = None
             self.annoncer("Le calcul ne démarre pas sur cet ordinateur. Redémarrez Disparitor ; si cela persiste, un antivirus le bloque peut-être.", 0)
         else:
             self.service.redemarrer()
             for k in ko:
                 k()
-            if prevenir:
+            if prevenir and not lot:
                 self.annoncer(message, 15000)
         self.actualiser()
 
     # ---------- Travail long ----------
 
-    def _travailler(self, nom, action, *args, ok):
+    def _travailler(self, nom, action, *args, ok, ko=None):
         self.pause()
-        self.occupe = True
+        self.occupe, self.ecrit, self.reprise_dite = True, False, ""
         self.f_tailles.hide()
         self.f_annonce.hide()
         self.l_etape.setText(nom)
@@ -694,7 +815,7 @@ class Fenetre(QMainWindow):
         self.b_arreter.setEnabled(True)
         self.b_arreter.setText("Arrêter")
         self.service.arret.clear()
-        self.travail_num = self.demander(action, *args, ok=ok)
+        self.travail_num = self.demander(action, *args, ok=ok, ko=ko)
         self.f_travail.show()
         self.f_travail.raise_()
         self.actualiser()
@@ -702,10 +823,13 @@ class Fenetre(QMainWindow):
 
     def _progres(self, etape, part, restant):
         self.l_etape.setText(ETAPES.get(etape, etape))
-        self.l_pourquoi.setText(Gu.EXPLICATIONS.get(etape, ""))
+        self.l_pourquoi.setText(self.reprise_dite or Gu.EXPLICATIONS.get(etape, ""))
+        self.ecrit |= etape in ("ecriture", "rendu", "assemblage", "controle")
         self.setWindowTitle(f"{round(part * 100)} % - Disparitor")
         self.barre.setRange(0, 1000)
         self.barre.setValue(round(part * 1000))
+        if self.lot:
+            self.page_file.avancer(ETAPES.get(etape, etape), part, f", encore {duree(restant)} environ" if restant and restant > 1 else "")
         if self.b_arreter.isEnabled():
             self.l_detail.setText(f"{round(part * 100)} %" + (f", encore {duree(restant)} environ" if restant and restant > 1 else ""))
 
@@ -714,7 +838,7 @@ class Fenetre(QMainWindow):
         self.garde.stop()
         self.setWindowTitle("Disparitor")
         veille.liberer()
-        if time.monotonic() - self.t_travail > 20 and not self.isActiveWindow():  # on est parti faire autre chose
+        if time.monotonic() - self.t_travail > 20 and not self.isActiveWindow() and not (self.lot and self.file.suivant()):  # on est parti faire autre chose
             QApplication.alert(self)
             QApplication.beep()
         self.f_travail.hide()
@@ -724,6 +848,7 @@ class Fenetre(QMainWindow):
         if not self.occupe:
             return
         self.b_arreter.setEnabled(False)
+        self.page_file.b_arreter.setEnabled(False)
         self.l_detail.setText("Arrêt en cours…")
         self.service.arret.set()
         self.garde.start()
@@ -733,9 +858,14 @@ class Fenetre(QMainWindow):
             self.attentes.clear()
             self.service.redemarrer()
             self._fin_travail()
+            if self.lot:
+                self.refus = None
+                self._lot_rate()
             self.actualiser()
 
     def annoncer(self, texte, ms=9000, action=None):
+        if self.pages.currentIndex() == 2:
+            return self.page_file.dire(texte)
         if self.pages.currentIndex() == 0:
             return QMessageBox.information(self, "Disparitor", texte)
         self.l_annonce.setText(texte)
@@ -758,15 +888,26 @@ class Fenetre(QMainWindow):
     def choisir(self):
         if self.occupe:
             return
-        ext = " ".join(f"*.{e} *.{e.upper()}" for e in Ph.EXTENSIONS + VIDEOS)
+        ext = " ".join(f"*.{e} *.{e.upper()}" for e in Ph.EXTENSIONS + VIDEOS + [projet.EXTENSION[1:]])
         d = self.reglages.value("dossier", "", str)
-        f, _ = QFileDialog.getOpenFileName(self, "Choisir une photo ou une vidéo", d, f"Photos et vidéos ({ext});;Tous les fichiers (*)")
+        f, _ = QFileDialog.getOpenFileName(self, "Choisir une photo ou une vidéo", d, f"Photos, vidéos et projets ({ext});;Tous les fichiers (*)")
         if f:
             self.reglages.setValue("dossier", str(Path(f).parent))
             self.ouvrir(f)
 
     def _abandonner(self):
         """Vrai si l'on peut quitter le travail affiché."""
+        self._sauver()
+        if self.projet and self.type and not self.resultat and self._signature() != self.signe_projet:
+            q = QMessageBox(QMessageBox.Question, "Disparitor", f"Le projet « {self.projet.stem} » a changé.", parent=self)
+            q.setInformativeText("Voulez-vous l'enregistrer avant de continuer ?")
+            o = q.addButton("Enregistrer", QMessageBox.AcceptRole)
+            n = q.addButton("Ne pas enregistrer", QMessageBox.DestructiveRole)
+            q.addButton("Annuler", QMessageBox.RejectRole)
+            q.setDefaultButton(o)
+            q.exec()
+            if not (q.clickedButton() is n or q.clickedButton() is o and self.enregistrer_projet()):
+                return False
         if self.enregistre or not (self.modifie or self.resultat):
             return True
         q = QMessageBox(QMessageBox.Question, "Disparitor", "Le résultat n'est pas enregistré.", parent=self)
@@ -782,6 +923,12 @@ class Fenetre(QMainWindow):
         if self.occupe or not self._abandonner():
             return
         f = Path(f)
+        self.a_restaurer = None
+        if f.suffix.lower() == projet.EXTENSION:
+            return self.ouvrir_projet(f)
+        self._ouvrir(f)
+
+    def _ouvrir(self, f):
         if f.suffix.lower().lstrip(".") in VIDEOS:
             return self._ouvrir_video(f)
         try:
@@ -840,6 +987,7 @@ class Fenetre(QMainWindow):
         self.version += 1
         self.photo = self.q_brut = self.q_avant = self.resultat = None
         self.logos = []
+        self.projet = self.signe = self.signe_projet = None
         self.essai_mesure = None
         self.fichier_exemple = chemin is not None and Path(chemin).parent == self.dossier
         self._retenir_recent(chemin)
@@ -863,6 +1011,7 @@ class Fenetre(QMainWindow):
         self.photo = ph
         self._photo_changee()
         self.q_avant = self.q_brut
+        self._restaurer()
         self.refaire_calques()
         self.actualiser()
         self.toile.ajuster()
@@ -893,11 +1042,13 @@ class Fenetre(QMainWindow):
             fini()
             self._remettre("video", f.name, f, v["w"], v["h"])
             self.defileur, self.ts, self.ips, self.fin, self.a_son = d, v["ts"], v["ips"], v["fin"], v["son"]
+            self.codec, self.sans_copie = v["codec"], v["sans_copie"]
             d.image.connect(self._image_lue)
             d.arretee.connect(self.pause)
             self.a, self.b = 0, min(len(self.ts), MAX_IMAGES) - 1
             self.c_change.setChecked(False)
-            self.aller(0)
+            if not self._restaurer():
+                self.aller(0)
             self.refaire_calques()
             self.actualiser()
             QTimer.singleShot(0, self._vignettes)
@@ -981,10 +1132,12 @@ class Fenetre(QMainWindow):
             self.pause()
             self._fermer_video()
             self.type, self.modifie, self.resultat, self.enregistre = None, 0, None, True
+            self.projet = None
             self.photo = self.q_brut = self.q_avant = None
             self.envie = ""
             self.l_fichier.mettre("")
             self._montrer_recents()
+            self._montrer_reprise()
             self.pages.setCurrentIndex(0)
             self.actualiser()
 
@@ -1551,10 +1704,15 @@ class Fenetre(QMainWindow):
         libre_disque = shutil.disk_usage(self.dossier).free
         if libre_disque < 300e6 + (0 if essai else self.chemin.stat().st_size):
             return self.annoncer("Il ne reste pas assez de place sur le disque pour écrire la vidéo. Libérez de l'espace, puis relancez.")
-        sortie = libre(self.dossier / f"{self.chemin.stem[:80]}-disparitor.mp4")
+        fmt = "h264" if essai else self.p["format"]
+        sortie = libre(self.dossier / f"{self.chemin.stem[:80]}-disparitor.{FORMATS[fmt][0]}")
+        ecriture = dict(format=fmt, fidelite="fidele", recopie=False) if essai else \
+            dict(format=fmt, fidelite=self.p["fidelite"], recopie=self.p["recopie"], travaux=str(self.travaux))
+        if not essai:
+            projet.menage(self.travaux)
 
         def ok(r):
-            self.resultat = dict(chemin=sortie, a=a, b=b, extrait=extrait, essai=bool(essai))
+            self.resultat = dict(chemin=sortie, a=a, b=b, extrait=extrait, essai=bool(essai), travail=r["travail"])
             self.enregistre = bool(essai)
             self.defileur.montrer_resultat(str(sortie), a if extrait else 0)
             if essai:
@@ -1562,8 +1720,8 @@ class Fenetre(QMainWindow):
                 self.l_resultat.setText("Voici une seconde de résultat. Faites glisser la ligne sur l'image, lancez la lecture : cela vous convient ?")
             else:
                 mo = f"{sortie.stat().st_size / 1e6:.1f}".replace(".", ",")
-                self.l_resultat.setText(f"Vidéo MP4 de {mo} Mo, {self.W} × {self.H}. Lancez la lecture et faites glisser la ligne pour comparer."
-                                        + (" Le son n'a pas pu être conservé." if r.get("son_perdu") else ""))
+                self.l_resultat.setText(f"Vidéo {sortie.suffix[1:].upper()} de {mo} Mo, {self.W} × {self.H}. {bilan(r)} Lancez la lecture et faites glisser la ligne pour comparer.")
+                self.l_resultat.setToolTip(f"Tout a été réécrit : {r['sans_copie']}." if r["sans_copie"] and self.p["recopie"] else "")
             self.toile.split = 0.5
             self.c_comparer.setChecked(True)
             self.actualiser()
@@ -1571,7 +1729,7 @@ class Fenetre(QMainWindow):
             QTimer.singleShot(0, self._vignettes)
         self._travailler("Reconstruction du décor", "rendre", str(self.chemin), a, b, [o.piste[1][a - o.piste[0]:b - o.piste[0] + 1] for o in objets], str(sortie),
                          self.p["margeVideo"], self.c_change.isChecked(), self.p["qualite"], extrait, self.p["son"], [o.fixe for o in objets],
-                         [(x["a"], x["b"], x["encre"], x["vifs"]) if (x := self.incruste(o)) else None for o in objets], ok=ok)
+                         [(x["a"], x["b"], x["encre"], x["vifs"]) if (x := self.incruste(o)) else None for o in objets], ecriture, ok=ok)
 
     def essayer(self):
         """Une seconde de résultat autour de l'image affichée, ou à défaut autour de l'image où l'objet a été désigné."""
@@ -1615,7 +1773,13 @@ class Fenetre(QMainWindow):
         else:
             travail = self.b - self.a + 1
         ecrit = (self.b - self.a + 1 if self.p["sortie"] == "passage" else len(self.ts)) - travail
-        return 2 + max(0.5, t - 2) * travail / n + max(0, ecrit) / 60
+        vite = self.p["format"] == "h264" and self.p["recopie"] and not self.sans_copie
+        return 2 + max(0.5, t - 2) * travail / n + max(0, ecrit) / (3000 if vite else 60)
+
+    def _signature(self):
+        """Change dès que le travail change ; ne coûte rien à calculer."""
+        return (self.version, self.modifie, self.a, self.b, self.c_change.isChecked(), tuple(self.p[k] for k in DU_PROJET),
+                tuple((o.id, o.fixe, o.a_jour, tuple((i, id(m)) for i, m in o.cles.items()), id(self.incruste(o)) if o.inc else 0) for o in self.objets))
 
     def tout_effacer(self):
         if self.resultat and not self.occupe:
@@ -1736,18 +1900,16 @@ class Fenetre(QMainWindow):
         """Vrai si le fichier a bien été écrit."""
         if not self.type or self.occupe or not (self.modifie or self.resultat) or self.resultat and self.resultat["essai"]:
             return False
-        d = self.chemin.parent if self.chemin else Path.home() / "Desktop"
-        if not os.access(d, os.W_OK):
-            d = Path.home()
+        d = self._dossier_sortie(self.chemin)
         jpg = self.type == "image" and Path(self.nom).suffix.lower() in (".jpg", ".jpeg", ".jfif", ".heic", ".heif") and self.photo.alpha is None
-        ext = "mp4" if self.type == "video" else "jpg" if jpg else "png"
-        types = "Vidéo MP4 (*.mp4)" if ext == "mp4" else ";;".join(["Photo JPEG (*.jpg)", "Image PNG sans perte (*.png)"][::1 if jpg else -1])
+        ext = self.resultat["chemin"].suffix[1:] if self.type == "video" else "jpg" if jpg else "png"
+        types = f"Vidéo {ext.upper()} (*.{ext})" if self.type == "video" else ";;".join(["Photo JPEG (*.jpg)", "Image PNG sans perte (*.png)"][::1 if jpg else -1])
         f, _ = QFileDialog.getSaveFileName(self, "Enregistrer", str(libre(d / f"{Path(self.nom).stem}-disparitor.{ext}")), types)
         return bool(f) and self.enregistrer_sous(f, ext)
 
     def enregistrer_sous(self, f, ext):
         f = Path(f)
-        if f.suffix.lower() not in ((".mp4",) if ext == "mp4" else (".jpg", ".jpeg", ".png")):
+        if f.suffix.lower() not in ((f".{ext}",) if self.type == "video" else (".jpg", ".jpeg", ".png")):
             f = f.with_name(f.name + "." + ext)
         if self.chemin and f.exists() and f.resolve() == self.chemin.resolve():
             self.annoncer("Choisissez un autre nom : votre fichier d'origine doit rester intact.")
@@ -1756,7 +1918,11 @@ class Fenetre(QMainWindow):
         QGuiApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if self.type == "video":
-                shutil.copyfile(self.resultat["chemin"], part)
+                part.unlink(missing_ok=True)
+                try:
+                    os.link(self.resultat["chemin"], part)  # même disque : aucun octet à recopier
+                except OSError:
+                    shutil.copyfile(self.resultat["chemin"], part)
             else:
                 Ph.enregistrer(self.photo, part)
             os.replace(part, f)
@@ -1767,9 +1933,323 @@ class Fenetre(QMainWindow):
         finally:
             QGuiApplication.restoreOverrideCursor()
         self.enregistre = True
+        if self.type == "video" and self.resultat["travail"]:
+            shutil.rmtree(self.resultat["travail"], ignore_errors=True)  # la vidéo est en lieu sûr : ses morceaux ne servent plus
+        self._oublier_reprise()
         self.actualiser()
         self.annoncer(f"{f.name} est enregistré.", 12000, ("Afficher le fichier", lambda: montrer_dans_dossier(f)))
         return True
+
+    def _dossier_sortie(self, chemin):
+        d = Path(self.p["dossierSortie"]) if self.p["dossierSortie"] and self.type == "video" else Path(chemin).parent if chemin else Path.home() / "Desktop"
+        return d if os.access(d, os.W_OK) else Path.home()
+
+    # ---------- Projets ----------
+
+    def _etat(self):
+        """Tout ce qu'il faut pour retrouver ce travail plus tard (voir le module projet)."""
+        objets = []
+        for o in self.objets:
+            x = self.incruste(o)
+            objets.append(dict(id=o.id, couleur=o.couleur, fixe=o.fixe, auto=o.auto, a_jour=bool(o.a_jour and o.piste), cles={i: self._emballer(m) for i, m in o.cles.items()},
+                               piste=o.piste if o.a_jour else None, inc={k: x[k] for k in ("a", "b", "i", "encre", "texte", "vifs")} if x else None))
+        photo = None
+        if self.type == "image" and (self.modifie or not self.chemin):
+            photo = dict(px=self.photo.px, alpha=self.photo.alpha, avant=de_qimage(self.q_avant) if self.modifie else None)
+        return dict(type=self.type, nom=self.nom, chemin=str(self.chemin) if self.chemin else "", W=self.W, H=self.H, mw=self.mw, mh=self.mh, n=len(self.ts) if self.type == "video" else 1,
+                    a=self.a, b=self.b, i=self.i, actif=self.actif, change=self.c_change.isChecked(), reglages={k: self.p[k] for k in DU_PROJET}, objets=objets, photo=photo)
+
+    def enregistrer_projet(self, sous=False):
+        """Vrai si le projet a bien été écrit."""
+        if not self.type or self.occupe or self.cherche or self.fichier_exemple and not self.modifie and not any(o.cles for o in self.objets):
+            return False
+        f = self.projet
+        if sous or not f:
+            f, _ = QFileDialog.getSaveFileName(self, "Enregistrer le projet", str(libre(self._dossier_sortie(self.chemin) / f"{Path(self.nom).stem}{projet.EXTENSION}")),
+                                               f"Projet Disparitor (*{projet.EXTENSION})")
+            if not f:
+                return False
+            f = Path(f)
+            if f.suffix.lower() != projet.EXTENSION:
+                f = f.with_name(f.name + projet.EXTENSION)
+        return self.ecrire_projet(f)
+
+    def ecrire_projet(self, f):
+        try:
+            projet.ecrire(self._etat(), f)
+        except OSError as e:
+            self.annoncer(f"Le projet n'a pas pu être enregistré : {e.strerror or e}. Choisissez un autre dossier.")
+            return False
+        self.projet, self.signe_projet = Path(f), self._signature()
+        self._retenir_recent(f)
+        self.l_fichier.mettre(f"{self.nom} (projet « {self.projet.stem} »)")
+        self.annoncer(f"Projet enregistré. Ouvrez « {self.projet.name} » pour retrouver ce travail tel quel.", 9000)
+        return True
+
+    def ouvrir_projet(self, f, reprise=False):
+        """reprise : le fichier est une sauvegarde automatique, pas un projet que l'utilisateur a nommé."""
+        try:
+            etat = projet.lire(f)
+        except Refus as e:
+            return self.annoncer(str(e))
+        source = projet.retrouver(etat, f)
+        if not source and etat["type"] == "video" or not source and not etat["photo"]:
+            self.annoncer(f"« {etat['nom']} » n'est plus à sa place. Montrez-moi où se trouve ce fichier.")
+            source, _ = QFileDialog.getOpenFileName(self, f"Où se trouve « {etat['nom']} » ?", self.reglages.value("dossier", "", str))
+            if not source:
+                return
+            source = Path(source)
+        self.a_restaurer = etat, None if reprise else Path(f)
+        if etat["type"] == "image" and etat["photo"]:
+            infos = {}
+            if source:
+                try:
+                    infos = Ph.ouvrir(source).infos
+                except Refus:
+                    source = None
+            return self._ouvrir_photo(Ph.Photo(etat["photo"]["px"], etat["photo"].get("alpha"), infos), etat["nom"], source)
+        self._ouvrir(source)
+
+    def _restaurer(self):
+        """Remet en place le travail du projet qu'on vient d'ouvrir. Faux s'il n'y a rien à remettre."""
+        if not self.a_restaurer:
+            return False
+        (etat, f), self.a_restaurer = self.a_restaurer, None
+        v = self.type == "video"
+        n = len(self.ts) if v else 1
+        if (etat["type"], etat["W"], etat["H"], etat["mw"], etat["mh"]) != (self.type, self.W, self.H, self.mw, self.mh) or etat["n"] not in (n, None):
+            self.annoncer("Ce fichier n'est plus le même que celui du projet : ce qui avait été désigné n'a pas pu être remis en place.", 20000)
+            return False
+        objets = []
+        for x in etat["objets"]:
+            o = Objet(int(x["id"]), QColor(x["couleur"]).name(), bool(x["fixe"]), auto=bool(x["auto"]))
+            o.cles = {i: m for i, e in x["cles"].items() if 0 <= i < n and (m := deballer(e)) is not None and m.shape == (self.mh, self.mw)}
+            if x["piste"] and x["a_jour"]:
+                o.piste, o.a_jour = x["piste"], True
+            q = x["inc"]
+            if q and q["i"] in o.cles and 0 <= q["a"] <= q["b"] < n:
+                o.inc = dict(q, m=o.cles[q["i"]])
+            objets.append(o)
+        self.objets, self.actif = objets, max(0, min(etat["actif"], len(objets) - 1))
+        for k in DU_PROJET:
+            if type(etat["reglages"].get(k)) is type(DEFAUTS[k]):
+                self.p[k] = etat["reglages"][k]
+        self.c_change.setChecked(bool(etat["change"]))
+        self.c_son.setChecked(self.p["son"])
+        if v:
+            self.b = n - 1 if etat["b"] is None else max(0, min(etat["b"], n - 1))
+            self.a = max(0, min(etat["a"], self.b))
+            self.aller(max(0, min(etat["i"], n - 1)))
+        elif etat["photo"] and etat["photo"].get("avant") is not None:
+            a = etat["photo"]["avant"]
+            self.q_avant = QImage(a.tobytes(), a.shape[1], a.shape[0], a.shape[1] * a.shape[2], QImage.Format_RGB888 if a.shape[2] == 3 else QImage.Format_RGBA8888).copy()
+            self.modifie, self.enregistre = 1, False
+        if f:
+            self.projet, self.signe_projet = f, self._signature()
+            self._retenir_recent(f)
+            self.l_fichier.mettre(f"{self.nom} (projet « {f.stem} »)")
+        return True
+
+    def _sauver(self):
+        """Sauvegarde automatique : le dernier travail se retrouve à l'accueil, même après une panne."""
+        if not self.type or self.cherche or self.fichier_exemple or not (self.modifie and not self.enregistre or any(o.cles for o in self.objets)):
+            return
+        s = self._signature()
+        if s == self.signe or self.occupe and self.type == "image":
+            return
+        try:
+            self.donnees.mkdir(parents=True, exist_ok=True)
+            projet.ecrire(self._etat(), self.f_reprise)
+            self.signe = s
+        except OSError as e:
+            print("sauvegarde", repr(e))
+
+    def _oublier_reprise(self):
+        self.f_reprise.unlink(missing_ok=True)
+        self.signe = self._signature() if self.type else None
+        self.c_reprise.hide()
+
+    def _montrer_reprise(self):
+        self.c_reprise.hide()
+        try:
+            etat = projet.lire(self.f_reprise)
+            quand = time.localtime(self.f_reprise.stat().st_mtime)
+        except (Refus, OSError):
+            return
+        n = sum(bool(o["cles"]) for o in etat["objets"])
+        quoi = (f", {n} objets désignés" if n > 1 else ", un objet désigné" if n else "")
+        nom = etat["nom"].replace("&", "&amp;").replace("<", "&lt;")
+        self.l_reprise.setText(f"<b>Reprendre votre dernier travail ?</b><br>{nom}{quoi}, le {time.strftime('%d/%m à %H:%M', quand)}")
+        self.c_reprise.show()
+
+    def reprendre(self):
+        if not self.occupe and self._abandonner():
+            self.ouvrir_projet(self.f_reprise, True)
+
+    # ---------- File d'attente ----------
+
+    def _demande_sortie(self, chemin):
+        """Un nom de fichier qui n'écrase rien et qu'aucun autre travail n'a déjà pris."""
+        ext, pris, k = FORMATS[self.p["format"]][0], {t["sortie"] for t in self.file.travaux}, 2
+        base = f = self._dossier_sortie(chemin) / f"{Path(chemin).stem}-disparitor.{ext}"
+        while f.exists() or str(f) in pris:
+            f, k = base.with_name(f"{base.stem} {k}{base.suffix}"), k + 1
+        return f
+
+    def mettre_en_file(self):
+        """Le travail affiché, tel qu'il est préparé, sera fait plus tard."""
+        if self.type != "video" or self.occupe or self.cherche or self.resultat or not self.b_effacer.isEnabled():
+            return
+        for o in self.objets:
+            if o.cles and not o.fixe and not any(self.a <= k <= self.b for k in o.cles):
+                return self.annoncer(f"{o.nom} n'est désigné sur aucune image du passage. Désignez-le, ou déplacez les poignées rouges.")
+        try:
+            self.file.ajouter(self._etat(), self._demande_sortie(self.chemin))
+        except OSError as e:
+            return self.annoncer(f"La file d'attente n'a pas pu être enregistrée : {e.strerror or e}.")
+        self._oublier_reprise()
+        self.actualiser()
+        n = self.file.compte("attente")
+        self.annoncer("Cette vidéo est dans la file d'attente. " + (f"{n} vidéos attendent. " if n > 1 else "") + "Ouvrez-en une autre, ou lancez la file.", 20000, ("Voir la file", self.montrer_file))
+
+    def _zones_fixes(self):
+        """Ce qui peut se retirer au même endroit dans d'autres vidéos : logos et zones fixes, pas les titres, qui ne passent qu'un moment."""
+        return [o for o in self.objets if o.cles and o.fixe and not self.incruste(o)]
+
+    def appliquer_a_d_autres(self):
+        if self.type != "video" or self.occupe or self.cherche or not self._zones_fixes():
+            return
+        ext = " ".join(f"*.{e} *.{e.upper()}" for e in VIDEOS)
+        l, _ = QFileDialog.getOpenFileNames(self, "Vidéos où effacer la même chose, au même endroit", str(self.chemin.parent), f"Vidéos ({ext})")
+        if l:
+            self.ajouter_autres(l)
+
+    def ajouter_autres(self, l):
+        objets = {o.id for o in self._zones_fixes()}
+        modele, mis, refuses = self._etat(), 0, []
+        for f in l:
+            try:
+                w, h = Lo.taille(f)
+            except Refus:
+                refuses.append(f"{Path(f).name} (illisible)")
+                continue
+            if abs(w * self.H - h * self.W) > 0.02 * w * self.H:
+                refuses.append(f"{Path(f).name} (image d'une autre forme)")
+                continue
+            e = dict(modele, nom=Path(f).name, chemin=str(f), a=0, b=None, n=None, i=0, actif=0, reglages=dict(modele["reglages"], sortie="tout"),
+                     objets=[dict(o, cles={0: next(iter(o["cles"].values()))}, piste=None, a_jour=False) for o in modele["objets"] if o["id"] in objets])
+            self.file.ajouter(e, self._demande_sortie(f))
+            mis += 1
+        self.montrer_file()
+        self.page_file.dire((f"{mis} vidéos ajoutées." if mis > 1 else "Une vidéo ajoutée." if mis else "Aucune vidéo ajoutée.") + (f" Laissées de côté : {', '.join(refuses)}." if refuses else ""))
+
+    def montrer_file(self):
+        if self.occupe and not self.lot:
+            return
+        self.pause()
+        self.f_tailles.hide()
+        self.page_file.dire("")
+        self.pages.setCurrentIndex(2)
+        self.page_file.montrer()
+        self.actualiser()
+
+    def quitter_file(self):
+        if self.lot:
+            return
+        self.pages.setCurrentIndex(1 if self.type else 0)
+        self.actualiser()
+
+    def lancer_file(self):
+        if self.occupe or self.lot:
+            return
+        t = self.file.suivant()
+        if not t:
+            return
+        self.pages.setCurrentIndex(2)
+        self.page_file.dire("")
+        self._lot(t)
+
+    def _lot(self, t):
+        self.lot = t
+        self.file.changer(t, "cours")
+        projet.menage(self.travaux, sauf=self.travaux_utiles())
+        try:
+            etat = self.file.lire(t)
+            d = projet.demande(etat, t["sortie"], self.travaux)
+            sortie = Path(t["sortie"])
+            if not sortie.parent.is_dir():
+                raise Refus("Le dossier où enregistrer n'existe plus.")
+            if os.path.isfile(d["chemin"]) and shutil.disk_usage(sortie.parent).free < 300e6 + os.path.getsize(d["chemin"]):
+                raise Refus("Il ne reste pas assez de place sur le disque.")
+            if sortie.exists():  # apparu depuis : on n'écrase jamais rien
+                t["sortie"] = d["sortie"] = str(libre(sortie))
+        except Refus as e:
+            self.refus = str(e)
+            return QTimer.singleShot(0, self._lot_rate)
+
+        def ok(r):
+            if r["travail"]:
+                shutil.rmtree(r["travail"], ignore_errors=True)
+            self.file.changer(t, "fini", bilan(r))
+            self._lot_suite()
+        self._travailler("Préparation", "traiter", d, ok=ok, ko=self._lot_rate)
+        self.page_file.montrer()
+
+    def _lot_rate(self):
+        t = self.lot
+        if not t:
+            return
+        if self.refus:
+            self.file.changer(t, "echec", self.refus)
+            return self._lot_suite()
+        self.file.changer(t, "attente", "Interrompu : il reprendra où il s'était arrêté.")
+        self.lot = None
+        self.montrer_file()
+
+    def _lot_suite(self):
+        t = self.file.suivant()
+        if t:
+            return self._lot(t)
+        self.lot = None
+        self.montrer_file()
+        f, e = self.file.compte("fini"), self.file.compte("echec")
+        self.page_file.dire("La file est terminée." + (f" {e} vidéos n'ont pas pu être traitées." if e > 1 else " Une vidéo n'a pas pu être traitée." if e else "") if f or e else "")
+
+    def reprendre_travail(self, t):
+        """Rouvre dans l'atelier une vidéo de la file, telle qu'elle a été préparée."""
+        if self.occupe or not self._abandonner():
+            return
+        f = self.donnees / f"travail{projet.EXTENSION}"
+        try:
+            shutil.copyfile(self.file.projet(t), f)
+        except OSError:
+            return self.page_file.dire("Ce travail n'est plus lisible. Retirez-le de la liste.")
+        self.file.retirer(t)
+        self.pages.setCurrentIndex(1 if self.type else 0)
+        self.ouvrir_projet(f, True)
+
+    def travaux_utiles(self):
+        """Les dossiers de calcul à ne pas effacer maintenant."""
+        return {self.resultat["travail"]} if self.resultat and self.resultat.get("travail") else set()
+
+    def lire_dehors(self, f):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    def montrer_fichier(self, f):
+        montrer_dans_dossier(f)
+
+    # ---------- Préférences et diagnostic ----------
+
+    def preferences(self):
+        if not self.occupe:
+            Re.Preferences(self).exec()
+            self.actualiser()
+
+    def enregistrer_diagnostic(self):
+        f, _ = QFileDialog.getSaveFileName(self, "Enregistrer un diagnostic", str(libre(self._dossier_sortie(None) / "Diagnostic Disparitor.txt")), "Texte (*.txt)")
+        if f:
+            Path(f).write_text(Re.diagnostic(self), encoding="utf-8")
+            self.annoncer("Diagnostic enregistré. Il décrit l'ordinateur et les dernières erreurs, sans nom de fichier ni image.")
 
     # ---------- Réglages et affichage ----------
 
@@ -1794,6 +2274,11 @@ class Fenetre(QMainWindow):
             b.setVisible(bool(self.type))
         self.b_ouvrir.setVisible(bool(self.type))
         self.b_ouvrir.setEnabled(not occ)
+        n = self.file.compte("attente", "cours")
+        self.b_file.setVisible(bool(self.file.travaux) and self.pages.currentIndex() != 2)
+        self.b_file.setText(f"File d'attente ({n})" if n else "File d'attente")
+        self.b_file.setEnabled(not occ)
+        self._etats_menus()
         if not self.type:
             return
         for k, b in self.b_outils.items():
@@ -1802,7 +2287,7 @@ class Fenetre(QMainWindow):
         self.f_outils.setVisible(not r)
         for w, on in ((self.f_temps, v), (self.g_objets, v and not r), (self.g_reglages, not r), (self.g_sortie, v and not r), (self.g_resultat, bool(r)),
                       (self.c_taille, self.p["outil"] in ("pinceau", "gomme")), (self.c_change, v), (self.m_change, v), (self.b_vider, sel), (self.b_effacer, not r),
-                      (self.g_detail, self.p["avances"]), (self.b_essayer, v and not r), (self.b_tout, essai), (self.b_lecteur, bool(r) and not essai),
+                      (self.g_detail, self.p["avances"]), (self.b_essayer, v and not r), (self.b_enfile, v and not r and sel), (self.b_tout, essai), (self.b_lecteur, bool(r) and not essai),
                       (self.b_souci, bool(self.modifie or r)), (self.b_enregistrer, bool(self.modifie or r) and not essai), (self.c_comparer, bool(self.modifie or r)), (self.b_debut, not r), (self.b_fin, not r)):
             w.setVisible(on)
         self.b_reglages.setText(("▾  " if self.p["avances"] else "▸  ") + "Réglages")
@@ -1824,6 +2309,12 @@ class Fenetre(QMainWindow):
         self.c_marge.mettre(self.p["margeVideo" if v else "marge"])
         self.s_qualite.mettre(self.p["qualite"])
         self.s_sortie.mettre(self.p["sortie"])
+        self.b_enfile.setEnabled(not occ and not self.cherche)
+        self.c_format.blockSignals(True)
+        self.c_format.setCurrentIndex(max(0, self.c_format.findData(self.p["format"])))
+        self.c_format.blockSignals(False)
+        self.m_format.setText(next(t for k, _, t in Re.FORMATS if k == self.p["format"]) if self.p["format"] != "h264" else
+                              "Seul le passage retouché est recalculé, le reste est recopié sans perte." if self.p["recopie"] and not self.sans_copie else "Toute la vidéo est réécrite.")
         self.b_effacer.setText("Effacer dans la vidéo" if v else "Effacer")
         self.b_effacer.setEnabled(sel and not occ and not self.cherche)
         self.b_enregistrer.setText("Enregistrer la vidéo…" if v else "Enregistrer la photo…")
@@ -1985,6 +2476,8 @@ class Fenetre(QMainWindow):
             return self.coller()
         if k == Qt.Key_F1:
             return self.aide()
+        if self.pages.currentIndex() == 2:
+            return (self.arreter() if self.lot else self.quitter_file()) if k == Qt.Key_Escape else super().keyPressEvent(e)
         if not self.type:
             return super().keyPressEvent(e)
         if ctrl:
@@ -1993,7 +2486,10 @@ class Fenetre(QMainWindow):
             elif k == Qt.Key_Y:
                 self.refaire()
             elif k == Qt.Key_S:
-                self.enregistrer()
+                if not self.b_enregistrer.isVisible() or self.enregistre:  # pas de résultat à enregistrer : c'est du travail en cours qu'il s'agit
+                    self.enregistrer_projet(bool(e.modifiers() & Qt.ShiftModifier))
+                else:
+                    self.enregistrer()
             return
         t = e.text().lower()
         if k == Qt.Key_Escape:
@@ -2051,13 +2547,17 @@ class Fenetre(QMainWindow):
 
     def closeEvent(self, e):
         if self.occupe:
-            r = QMessageBox.question(self, "Disparitor", "Un calcul est en cours. L'arrêter et quitter ?")
+            r = QMessageBox.question(self, "Disparitor", "Un calcul est en cours. L'arrêter et quitter ? Il reprendra où il en était la prochaine fois.")
             if r != QMessageBox.Yes:
                 return e.ignore()
+            self._sauver()
         elif not self._abandonner():
             return e.ignore()
         veille.liberer()
         self.service.fermer()
         self._fermer_video()
+        self.sauveur.stop()
+        if self.verrou:
+            self.verrou.unlock()
         shutil.rmtree(self.dossier, ignore_errors=True)
         e.accept()

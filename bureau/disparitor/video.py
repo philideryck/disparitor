@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from . import image as I
+from .ecriture import cle_franche
 from .image import Refus
 
 MAX_IMAGES = int(os.environ.get("DISPARITOR_MORCEAU", 1500))  # images analysées d'un seul tenant : un passage plus long est traité par morceaux
@@ -21,7 +22,12 @@ UN = np.eye(3)
 class Lecteur:
     """Donne accès aux images d'une vidéo par leur numéro, dans l'ordre d'affichage."""
 
-    def __init__(self, chemin):
+    def __init__(self, chemin, modele=None):
+        """modele : un Lecteur du même fichier, dont l'index est repris au lieu de relire tous les paquets."""
+        if modele is not None:
+            self.__dict__.update(modele.__dict__)
+            self._c, self._it, self._i = None, None, -1
+            return
         self.chemin = str(chemin)
         try:
             c = av.open(self.chemin)
@@ -33,21 +39,40 @@ class Lecteur:
                 raise Refus("Ce fichier ne contient pas d'image vidéo.")
             p = pistes[0]
             self.piste, self.base = p.index, p.time_base
-            self.son = next((s.index for s in c.streams.audio), None)
+            self.sons = [s.index for s in c.streams.audio]
+            self.sous_titres = [s.index for s in c.streams.subtitles]
+            self.infos = {k: x for k, x in c.metadata.items() if k not in ("major_brand", "minor_version", "compatible_brands", "encoder")}
+            self.chapitres = list(c.chapters())
             self.sar = p.sample_aspect_ratio or Fraction(1)
-            pts, fin = [], 0
+            cc = p.codec_context
+            self.source = dict(codec=cc.name, tete=bytes(cc.extradata or b""), pix=cc.pix_fmt, niveau=cc.level)
+            h264, paquets, fin = cc.name == "h264", [], 0  # paquets : (instant, image clé franche, gardé), dans l'ordre du fichier
             try:
                 for q in c.demux(p):
                     t = q.pts if q.pts is not None else q.dts
-                    if t is not None and not getattr(q, "is_discard", False):
-                        pts.append(t)
-                        fin = max(fin, t + (q.duration or 0))
+                    if t is not None:
+                        garde = not getattr(q, "is_discard", False)
+                        paquets.append((t, h264 and garde and q.is_keyframe and cle_franche(bytes(q)), garde))
+                        if garde:
+                            fin = max(fin, t + (q.duration or 0))
             except av.FFmpegError:
                 pass  # fichier tronqué : on garde ce qui est lisible
-            if not pts:
+            if not any(g for _, _, g in paquets):
                 raise Refus("Cette vidéo est vide ou abîmée.")
-        pts = sorted(set(pts))
-        self.pts = [t for t in pts if t >= 0] or pts
+        pos = any(t >= 0 for t, _, g in paquets if g)
+        gardes = [g and (t >= 0 or not pos) for t, _, g in paquets]
+        self.ordre = [t for (t, _, _), g in zip(paquets, gardes) if g]
+        self.pts = sorted(set(self.ordre))
+        self.rang = {t: k for k, t in enumerate(self.ordre)}
+        # images où l'on peut couper sans rien abîmer : tout ce qui précède dans le fichier s'affiche avant, tout ce qui suit après
+        self.cles = []
+        if len(self.pts) == len(self.ordre):
+            tous = np.array([t for t, _, _ in paquets], np.int64)
+            avant, apres = np.maximum.accumulate(tous), np.minimum.accumulate(tous[::-1])[::-1]
+            perdu = max((k for k, g in enumerate(gardes) if not g), default=-1)
+            self.cles = [bisect_left(self.pts, t) for k, (t, cle, _) in enumerate(paquets) if cle and k > perdu and apres[k] == t and (k == 0 or avant[k - 1] < t)]
+        self.cles_set = set(self.cles)
+        del paquets
         self.ts = [float(t * self.base) for t in self.pts]
         n = len(self.pts)
         self.ips = (n - 1) / (self.ts[-1] - self.ts[0]) if n > 1 and self.ts[-1] > self.ts[0] else 25.0
@@ -56,13 +81,20 @@ class Lecteur:
         self._c = self._it = None
         self._i = -1
         self.couleurs = (2, 2, 2, 1)
-        img = self.image(0)
-        self.h, self.w = img.shape[:2]
+        for _, f in self.cadres(0, 0):
+            img = self.rvb(f)
+            self.h, self.w = img.shape[:2]
+            # l'image peut-elle passer telle quelle de la lecture à l'écriture, sans aller-retour par les couleurs de l'écran ?
+            self.directe = f.format.name == "yuv420p" and img.shape[:2] == (f.height, f.width) and self.sar == 1 and not int(getattr(f, "rotation", 0) or 0) \
+                and f.width % 2 == 0 and f.height % 2 == 0 and self.couleurs[3] != 2 and not f.interlaced_frame
+            break
+        else:
+            raise Refus("Aucune image n'a pu être lue dans cette vidéo.")
 
     def __len__(self):
         return len(self.pts)
 
-    def _rvb(self, f, cote=None):
+    def rvb(self, f, cote=None):
         sd = f.colorspace if f.colorspace in (1, 4, 5, 6, 7, 9) else (1 if f.height >= 720 else 5)
         self.couleurs = (int(f.color_primaries or 2), int(f.color_trc or 2), int(sd), int(f.color_range or 1))
         W, H = max(1, round(f.width * self.sar)), f.height
@@ -92,8 +124,9 @@ class Lecteur:
             except av.InvalidDataError:
                 continue  # une image abîmée ne doit pas arrêter toute la vidéo
 
-    def images(self, a, b, cote=None):
-        """Images a à b (comprises) : (numéro, tableau RVB). Une image illisible est remplacée par la précédente."""
+    def cadres(self, a, b):
+        """Images a à b (comprises) telles que le fichier les contient : (numéro, av.VideoFrame). Une image illisible est
+        remplacée par la précédente."""
         self._placer(a)
         voulu, dern = a, None
         for f in self._it:
@@ -102,22 +135,29 @@ class Lecteur:
             self._i = k
             if k < a:
                 continue
-            img = self._rvb(f, cote)
             while voulu < min(k, b + 1):
-                yield voulu, dern if dern is not None else img
+                yield voulu, dern if dern is not None else f
                 voulu += 1
             if k > b:
                 return
             if k == voulu:
-                yield k, img
+                yield k, f
                 voulu += 1
-            dern = img
+            dern = f
             if voulu > b:
                 return
         self.fermer()
         while dern is not None and voulu <= b:
             yield voulu, dern
             voulu += 1
+
+    def images(self, a, b, cote=None):
+        """Les mêmes en tableaux RVB : (numéro, tableau)."""
+        vu = img = None
+        for i, f in self.cadres(a, b):
+            if f is not vu:
+                vu, img = f, self.rvb(f, cote)
+            yield i, img
 
     def reparties(self, nb, cote=None, a=0, b=None):
         """Jusqu'à nb images réparties entre les images a et b (toute la vidéo par défaut) : (numéro, tableau RVB). Elles sont
@@ -143,7 +183,7 @@ class Lecteur:
                     cle = False
                 if f is not None and dernier < j <= b:
                     dernier = j
-                    yield j, self._rvb(f, cote)
+                    yield j, self.rvb(f, cote)
         finally:
             c.close()
 
@@ -164,7 +204,7 @@ class Lecteur:
                 if i > b:
                     return
                 if i >= voulu:
-                    yield i, self._rvb(f, cote)
+                    yield i, self.rvb(f, cote)
                     voulu = i - (i - a) % pas + pas
         finally:
             c.close()
@@ -757,163 +797,77 @@ class Effaceur:
 
 # ---------- Écriture ----------
 
-COPIABLES = {"aac", "mp3", "ac3", "eac3", "alac"}
-
-
-class Ecrivain:
-    """Enregistre un MP4 (H.264) et y recopie le son d'origine."""
-
-    def __init__(self, sortie, v, debut, fin, son):
-        self.v, self.debut, self.p0 = v, debut, v.pts[debut]
-        self.t0, self.t1 = v.ts[debut], v.ts[fin + 1] if fin + 1 < len(v) else v.fin + 1
-        self.c = av.open(str(sortie), "w", format="mp4", options={"movflags": "+faststart"})
-        self.W, self.H = v.w & ~1, v.h & ~1
-        cadence = Fraction(v.ips).limit_denominator(1001) or Fraction(25)
-        p = self.p = self.c.add_stream("libx264", rate=min(cadence, Fraction(240)))
-        p.width, p.height, p.pix_fmt, p.time_base = self.W, self.H, "yuv420p", v.base
-        p.codec_context.time_base = v.base
-        p.codec_context.gop_size = max(12, round(v.ips * 2))
-        p.options = {"crf": "17", "preset": "veryfast"}
-        prim, trc, mat, _ = v.couleurs
-        self.mat = mat
-        cc = p.codec_context
-        cc.color_primaries, cc.color_trc, cc.colorspace, cc.color_range = prim, trc, mat, 1
-        self.sc, self.sp, self.copie, self.son_perdu = None, None, False, False
-        if son and v.son is not None:
-            self.sc = av.open(v.chemin)
-            e = self.sc.streams[v.son]
-            nom = e.codec_context.name if e.codec_context else ""
-            try:
-                if nom in COPIABLES:
-                    self.sp, self.copie = self.c.add_stream_from_template(e), True
-                elif nom:
-                    self.sp = self.c.add_stream("aac", rate=e.codec_context.sample_rate or 48000)
-                    self.sp.bit_rate = 192000
-                else:
-                    self.son_perdu = True
-            except (av.FFmpegError, ValueError):
-                self.son_perdu = True
-            if self.son_perdu:
-                self.sc.close()
-                self.sc = None
-        self.audio = self._son() if self.sp else iter(())
-        self.attente = None
-
-    def _son(self):
-        """Paquets de son du passage, décalés pour commencer avec l'image."""
-        e = self.sc.streams[self.v.son]
-        if self.t0 > 0:
-            self.sc.seek(int(max(0, self.t0 - 0.5) / e.time_base), stream=e)
-        if self.copie:
-            d = round(self.t0 / e.time_base)
-            for q in self.sc.demux(e):
-                if q.pts is None or q.dts is None or q.pts < d - (q.duration or 0) / 2:
-                    continue
-                if q.pts * e.time_base >= self.t1:
-                    break
-                q.pts, q.dts = max(0, q.pts - d), max(0, q.dts - d)
-                t = float(q.pts * e.time_base)
-                q.stream = self.sp
-                yield t, q
-            return
-        cc, n = self.sp.codec_context, 0
-        r = av.AudioResampler(format=cc.format or "fltp", layout=cc.layout or "stereo", rate=cc.sample_rate)
-        for f in self.sc.decode(e):
-            if f.time is None or f.time < self.t0 - 0.02:
-                continue
-            if f.time >= self.t1:
-                break
-            for g in r.resample(f):
-                g.pts, g.time_base = n, Fraction(1, cc.sample_rate)
-                n += g.samples
-                for q in self.sp.encode(g):
-                    yield n / cc.sample_rate, q
-        for q in self.sp.encode(None):
-            yield n / cc.sample_rate, q
-
-    def _avancer_son(self, t):
-        while True:
-            if self.attente is None:
-                self.attente = next(self.audio, None)
-            if self.attente is None or self.attente[0] > t:
-                return
-            self.c.mux(self.attente[1])
-            self.attente = None
-
-    def ajouter(self, i, px):
-        f = av.VideoFrame.from_ndarray(np.ascontiguousarray(px[:self.H, :self.W]), format="rgb24")
-        f = f.reformat(format="yuv420p", dst_colorspace=self.mat, dst_color_range=1, interpolation="BICUBIC")
-        f.pts, f.time_base = self.v.pts[i] - self.p0, self.v.base
-        for q in self.p.encode(f):
-            self.c.mux(q)
-        self._avancer_son(self.v.ts[i] - self.t0 + 0.2)
-
-    def finir(self):
-        for q in self.p.encode(None):
-            self.c.mux(q)
-        self._avancer_son(math.inf)
-        self.fermer()
-
-    def fermer(self):
-        for c in (self.c, self.sc):
-            if c is not None:
-                c.close()
-        self.c = self.sc = None
-
-
 def rendre(v, a, b, ouvrir, unions_de, sortie, marge, ia_seule, qualite, extrait, son, progres, verifier, apercu=lambda i, px: None, logos=(),
-           textes=()):
-    """Efface les zones du passage a..b et enregistre la vidéo dans `sortie`. Renvoie {son_perdu}.
+           textes=(), vus=None, format="h264", fidelite="fidele", recopie=True, dossier=None, reprise=lambda part: None):
+    """Efface les zones du passage a..b et enregistre la vidéo dans `sortie`. Renvoie le bilan de ecriture.ecrire.
     ouvrir(a, b, progres, exact) donne le morceau qui commence en a ; unions_de(morceau) ses masques (None : rien à effacer) ;
     marge en millièmes de la largeur. logos : incrustations permanentes (logo.Logo), retirées sans analyse du mouvement ;
-    textes : textes et étiquettes incrustés un moment (rebouchage.Incrustation). unions_de vaut None s'il n'y a rien d'autre à effacer."""
+    textes : textes et étiquettes incrustés un moment (rebouchage.Incrustation). unions_de vaut None s'il n'y a rien d'autre à effacer.
+    vus[k] : un objet mobile est présent sur l'image a + k (toutes, si vus est None). dossier : dossier de travail, pour reprendre
+    après un arrêt ; reprise(part) est appelé si une partie du calcul est déjà faite."""
+    from . import ecriture
     debut, fin = (a, b) if extrait else (0, len(v) - 1)
-    N, long = fin - debut + 1, unions_de is not None and b - a + 1 > MAX_IMAGES
-    total, analyse = N + (b - a + 1), 0  # un passage long avance sur une seule barre : analyse et écriture confondues
-    provisoire = f"{sortie}.partiel"
-    out, lecteur, an, e = None, Lecteur(v.chemin), None, None
-    try:
-        out = Ecrivain(provisoire, v, debut, fin, son)
-        for i, px in lecteur.images(debut, fin):
-            verifier()
-            if a <= i <= b:
-                if unions_de is not None and (an is None or i > an.b):
-                    an = e = None  # libère le morceau précédent avant de lire le suivant
-                    ecrit, reste = i - debut, min(MAX_IMAGES, b - i + 1)
+    mobile = np.zeros(fin - debut + 1, bool)
+    if unions_de is not None:
+        mobile[a - debut:b - debut + 1] = True if vus is None else vus
+    touche = mobile.copy()
+    if logos:
+        touche[a - debut:b - debut + 1] = True
+    for t in textes:
+        touche[max(a, t.a) - debut:min(b, t.b) - debut + 1] = True
+    derniere = debut + int(np.flatnonzero(mobile)[-1]) if mobile.any() else -1
+    premiere = debut + int(np.flatnonzero(mobile)[0]) if mobile.any() else 0
+    long = derniere - premiere + 1 > MAX_IMAGES  # un passage long avance sur une seule barre : analyse et écriture confondues
+    an = e = None
+    ecrit = analyse = haut = 0.0
 
-                    def avance(etape, p, poids=dict(lecture=(0, 0.4), camera=(0.4, 0.2), fond=(0.6, 0.4))):
-                        if long:
-                            d, l = poids[etape]
-                            progres("rendu", (ecrit + analyse + (d + l * p) * reste) / total)
-                        else:
-                            progres(etape, p)
-                    an = ouvrir(i, b, lambda p: avance("lecture", p), False)
-                    unions = unions_de(an)
-                    if any(u is not None and u.any() for u in unions):
-                        e = Effaceur(an, unions, marge * an.w / 1000, ia_seule, qualite, avance, verifier)
-                    analyse += an.n
-                efface = e is not None and e.unions[i - an.a] is not None
-                if efface or logos or textes:
-                    px = px.copy()
-                if efface:
-                    px = e.effacer(i - an.a, px)
-                for l in logos:
-                    l.retirer(px)
-                for t in textes:
-                    efface |= t.retirer(i, px)
-                if efface and (i - a) % 12 == 0 or logos and not efface and (i - a) % 48 == 0:
-                    apercu(i, px)
-            out.ajouter(i, px)
-            progres("rendu", (i - debut + 1 + analyse) / total) if long else progres("ecriture", (i - debut + 1) / N)
-        out.finir()
-        os.replace(provisoire, sortie)
-        return {"son_perdu": out.son_perdu}
-    finally:
-        lecteur.fermer()
-        if out is not None and out.c is not None:
-            try:
-                out.fermer()
-            except av.FFmpegError:
-                pass
-        if os.path.exists(provisoire):
-            os.remove(provisoire)
+    def barre():
+        nonlocal haut
+        haut = max(haut, 0.5 * ecrit + 0.5 * min(1, analyse / (derniere - premiere + 1)))
+        progres("rendu", min(1.0, haut))
+
+    def traiter(i, px):
+        nonlocal an, e, analyse
+        px = px.copy()
+        efface = False
+        if mobile[i - debut]:
+            if an is None or not an.a <= i <= an.b:
+                an = e = None  # libère le morceau précédent avant de lire le suivant
+                base, reste = analyse, min(MAX_IMAGES, derniere - i + 1)
+
+                def avance(etape, p, poids=dict(lecture=(0, 0.4), camera=(0.4, 0.2), fond=(0.6, 0.4))):
+                    nonlocal analyse
+                    if long:
+                        d, l = poids[etape]
+                        analyse = base + (d + l * p) * reste
+                        barre()
+                    else:
+                        progres(etape, p)
+                an = ouvrir(i, derniere, lambda p: avance("lecture", p), False)
+                unions = unions_de(an)
+                if any(u is not None and u.any() for u in unions):
+                    e = Effaceur(an, unions, marge * an.w / 1000, ia_seule, qualite, avance, verifier)
+                analyse = base + an.n
+            if e is not None and e.unions[i - an.a] is not None:
+                px, efface = e.effacer(i - an.a, px), True
+        for l in logos:
+            l.retirer(px)
+        for t in textes:
+            efface |= t.retirer(i, px)
+        if efface and (i - a) % 12 == 0 or logos and not efface and (i - a) % 48 == 0:
+            apercu(i, px)
+        return px
+
+    dit = 0
+
+    def avancer(etape, p, repris=0):
+        nonlocal ecrit, dit
+        if etape == "ecriture":
+            if repris and repris != dit:
+                dit = repris
+                reprise(p)
+            if long:
+                ecrit = p
+                return barre()
+        progres(etape, p)
+    return ecriture.ecrire(v, debut, fin, touche, traiter, sortie, format, fidelite, son, recopie, dossier, avancer, verifier)
