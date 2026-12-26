@@ -60,7 +60,13 @@ def examiner(v, i0, masque, progres=lambda p: None, verifier=lambda: None, ligne
     cadre = np.zeros((y1 - y0, x1 - x0), bool)
     cadre[y - y0:y - y0 + bh, x - x0:x - x0 + bw] = True
     n, ips = len(v), v.ips
-    T = _Temoin(v.image(i0)[z], cadre)
+    temoin, abords = cadre, None
+    if len(lignes):  # les lettres seules disent si le texte est là : les contours du décor voisin brouilleraient ses dates
+        temoin = masque_lignes([np.float32(c) - (x0, y0) for c in lignes], x1 - x0, y1 - y0, 0.15 * max(map(_hauteur, lignes))) > 0
+        abords = np.zeros(cadre.shape, bool)
+        for c in lignes:
+            abords |= masque_lignes([np.float32(c) - (x0, y0)], x1 - x0, y1 - y0, 0.45 * _hauteur(c)) > 0
+    T = _Temoin(v.image(i0)[z], temoin)
     if T.S.sum() < 40:
         return None
     # 1. autour de l'image désignée : les contours tiennent-ils en place ?
@@ -187,8 +193,8 @@ def examiner(v, i0, masque, progres=lambda p: None, verifier=lambda: None, ligne
             continue  # miette, ou morceau de décor qui sort de la zone
         u0, v0, u1, v1 = max(0, cx - 2), max(0, cy - 2), min(w, cx + cw + 2), min(h, cy + ch + 2)
         cm = l[v0:v1, u0:u1] == q
-        if large[v0:v1, u0:u1][cm].mean() < 0.6:
-            continue
+        if large[v0:v1, u0:u1][cm].mean() < 0.6 or abords is not None and abords[v0:v1, u0:u1][cm].mean() < 0.98:
+            continue  # ce qui déborde franchement des lignes lues est du décor ; une étiquette est retrouvée plus loin (_plaque)
         gros = cv2.dilate(cm.astype(np.uint8), k5) > 0
         if limite[v0:v1, u0:u1][gros & ~cm].mean() >= 0.75:  # cerné de toutes parts : étiquette, plein d'une lettre
             encre[v0:v1, u0:u1] |= gros
@@ -290,8 +296,8 @@ def _d_apres_lignes(encre, fond, etal, lignes):
         plein = _etiquette(encre, fond, etal, bande)
         etiquette |= plein
         bandes |= bande
-        garde |= masque_lignes([c], w, h, (0.5 if plein else 0.3) * ht) > 0
         if plein:
+            garde |= masque_lignes([c], w, h, 0.5 * ht) > 0
             plus |= _plaque(fond, etal, bande, masque_lignes([c], w, h, 2 * ht) > 0)
             continue
         zone = masque_lignes([c], w, h, 0.12 * ht) > 0
@@ -302,7 +308,11 @@ def _d_apres_lignes(encre, fond, etal, lignes):
                 traits, force = t, t[zone].sum()
         seuil, _ = cv2.threshold(np.clip(traits[zone], 0, 255).astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         lettres = zone & (traits > max(8, 0.8 * seuil))
-        if lettres.any() and encre[lettres].mean() < 0.9:
+        if not lettres.any():
+            garde |= masque_lignes([c], w, h, 0.3 * ht) > 0
+            continue
+        garde |= I.dilater(lettres.astype(np.uint8), max(3, 0.08 * ht)) > 0  # le tracé reste au plus près des lettres
+        if encre[lettres].mean() < 0.9:
             plus |= lettres
     if etiquette:  # l'étiquette va plus loin que ses lignes : on garde les morceaux qui les touchent
         n, l = cv2.connectedComponents(cv2.dilate(encre.astype(np.uint8), np.ones((5, 5), np.uint8)), connectivity=8)
