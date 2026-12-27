@@ -1339,6 +1339,9 @@ class Fenetre(QMainWindow):
         T.update()
 
     def _peint(self, m, fini):
+        gomme = self.toile.trace if self.p["outil"] == "gomme" and m is not None and getattr(self.toile, "trace", None) is not None else None
+        if fini and gomme is not None:
+            return self._gommer(gomme)
         if fini:
             o, i = self.objet, self.i
             if self.type == "video" and m is not None and self.p["outil"] in ("pinceau", "gomme") and self.incruste(o) and self.masque_de(o, i) is not None:
@@ -1360,7 +1363,26 @@ class Fenetre(QMainWindow):
             return
         o = self.objet
         if m is not None:
-            self.toile.calques = [teinter(x, y.couleur) for y in self.objets if (x := m if y is o else self.masque_de(y, self.i)) is not None and x.any()]
+            def vu(y):
+                x = m if y is o else self.masque_de(y, self.i)
+                return x if x is None or gomme is None or y is o else x & (1 - gomme)
+            self.toile.calques = [teinter(x, y.couleur) for y in self.objets if (x := vu(y)) is not None and x.any()]
+
+    def _gommer(self, trace):
+        """La gomme retire ce qu'elle parcourt de la sélection, quel que soit l'objet auquel cela appartient."""
+        i, touche = self.i, False
+        for y in sorted(self.objets, key=lambda y: y is self.objet):  # l'objet choisi en dernier : il reste celui qu'on annule d'abord
+            x = self.masque_de(y, i)
+            if x is None or not (x & trace).any():
+                continue
+            touche, m = True, x & (1 - trace)
+            if self.type == "video" and self.incruste(y):
+                self._retoucher(y, m)
+            else:
+                self._changer(y, i, y.cles.get(i), m)
+        if not touche:
+            self.refaire_calques()
+            self.annoncer("La gomme retire une partie de ce qui est coloré. Passez-la sur une zone colorée.", 6000)
 
     def poser(self, m, avant=...):
         o = self.objet

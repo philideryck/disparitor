@@ -259,6 +259,43 @@ def test_bornes_du_passage(fenetre, clip):
     assert w.l_passage.text() == "De 0:01,0 à 0:01,0 (1 image)"
 
 
+def test_gomme_sur_tous_les_objets(fenetre, clip):
+    """La gomme retire ce qu'elle touche, même si cela appartient à un autre objet que celui en cours."""
+    w = fenetre
+    ouvrir_clip(w, clip)
+    T = w.toile
+
+    def trait(x0, y0, x1, y1):
+        p = lambda x, y: QPoint(round(T.x + x * T.z), round(T.y + y * T.z))
+        QTest.mousePress(T, Qt.LeftButton, Qt.NoModifier, p(x0, y0))
+        for k in range(1, 9):
+            QTest.mouseMove(T, p(x0 + (x1 - x0) * k / 8, y0 + (y1 - y0) * k / 8))
+        QTest.mouseRelease(T, Qt.LeftButton, Qt.NoModifier, p(x1, y1))
+        attendre(lambda: not w.cherche)
+
+    aire = lambda k: int(w.masque_de(w.objets[k], w.i).sum())
+    w.choisir_outil("pinceau")
+    trait(w.W * 0.1, w.H * 0.8, w.W * 0.4, w.H * 0.8)
+    a1 = aire(0)
+    w.ajouter_objet()
+    trait(w.W * 0.6, w.H * 0.8, w.W * 0.9, w.H * 0.8)
+    a2 = aire(1)
+    w.choisir_outil("gomme")
+    trait(w.W * 0.25, w.H * 0.6, w.W * 0.25, w.H * 0.95)   # sur le premier objet, alors que le second est en cours
+    assert 0 < aire(0) < a1 and aire(1) == a2 and w.actif == 1
+    w.annuler()
+    assert aire(0) == a1
+    trait(w.W * 0.05, w.H * 0.8, w.W * 0.95, w.H * 0.8)    # un seul geste à travers les deux
+    assert aire(0) < a1 and aire(1) < a2
+    n, avant = len(w.messages), i_cles(w)
+    trait(w.W * 0.5, w.H * 0.1, w.W * 0.5, w.H * 0.2)      # dans le vide : rien ne change, un mot d'explication
+    assert len(w.messages) == n + 1 and i_cles(w) == avant
+
+
+def i_cles(w):
+    return [sorted(o.cles) for o in w.objets]
+
+
 def test_barre_de_temps_zoom(fenetre, clip_long):
     w = fenetre
     ouvrir_clip(w, clip_long)

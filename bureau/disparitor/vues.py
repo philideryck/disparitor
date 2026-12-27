@@ -193,6 +193,7 @@ class Toile(QWidget):
         self.img = self.avant = None
         self.calques = []          # images hachurées des sélections
         self.masque = None         # masque de l'objet actif, pour le pinceau
+        self.trace = None          # zone parcourue par le geste en cours
         self.couleur = St.OBJETS[0]
         self.comparer, self.split = False, 0.5
         self.z, self.x, self.y, self.auto = 1.0, 0.0, 0.0, True
@@ -267,6 +268,7 @@ class Toile(QWidget):
         self._curseur(e.position())
         if g in ("pinceau", "gomme"):
             self.peint.emit(self.masque, True)
+            self.trace = None
         elif g == "clic":
             if 0 <= pts[0][0] < self.W and 0 <= pts[0][1] < self.H:
                 self.clic.emit(*pts[0])
@@ -315,10 +317,12 @@ class Toile(QWidget):
     def _coup(self, a, b):
         """Trait de pinceau ou de gomme ; la taille est celle vue à l'écran."""
         if self.geste and len(self.pts) == 1 and a == b:
-            self.masque = self._masque()
+            self.masque, self.trace = self._masque(), np.zeros(self.forme, np.uint8)
         m, k = self.masque, self.forme[1] / self.W
         ep = max(1, round(self.taille / self.z * k))
-        cv2.line(m, *[(round(x * k - 0.5), round(y * self.forme[0] / self.H - 0.5)) for x, y in (a, b)], 0 if self.outil == "gomme" else 1, ep)
+        bouts = [(round(x * k - 0.5), round(y * self.forme[0] / self.H - 0.5)) for x, y in (a, b)]
+        cv2.line(m, *bouts, 0 if self.outil == "gomme" else 1, ep)
+        cv2.line(self.trace, *bouts, 1, ep)  # ce que le geste a parcouru : la gomme l'ôte de tous les objets
         self.peint.emit(m, False)
 
     def paintEvent(self, _):

@@ -64,6 +64,8 @@ Nouveautés de la version 5.0 (application de bureau) :
 - Projets, sauvegarde automatique, file d'attente, même logo retiré de plusieurs vidéos.
 - Formats MP4 H.264, MP4 H.265 et MOV ProRes 422, menus, préférences, diagnostic sans nom de fichier.
 
+Version 5.1 : la gomme retire ce qu'elle parcourt de la sélection, quel que soit l'objet (avant, elle n'agissait que sur l'objet en cours, donc sur rien quand plusieurs textes étaient trouvés).
+
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler, `Ctrl+S` enregistrer, `Ctrl+Maj+S` enregistrer le projet sous un autre nom.
 
 ## Fabriquer le fichier
