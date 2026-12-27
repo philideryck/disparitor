@@ -10,6 +10,7 @@ import numpy as np
 from . import modeles
 
 TAILLES = {"lama": 256, "migan": 512}
+FIN = 512  # LaMa existe aussi en 512 px (mêmes poids) : quatre fois plus de calcul, pour un décor inventé plus net et mieux construit
 
 
 class Annulation(Exception):
@@ -190,9 +191,9 @@ def rendre_details(net, flou, trou):
 
 # ---------- Effacement par IA ----------
 
-def peindre(img, trou, nom):
+def peindre(img, trou, nom, T=None):
     """img : (T, T, 3) flottant 0-255 ; trou : (T, T). Renvoie l'image complétée, de même taille."""
-    T = TAILLES[nom]
+    T = T or TAILLES[nom]
     e = img.transpose(2, 0, 1)[None]
     if nom == "lama":
         r = modeles.executer(nom, T, image=np.ascontiguousarray(e / 255, np.float32), mask=trou[None, None].astype(np.float32))
@@ -202,11 +203,12 @@ def peindre(img, trou, nom):
     return np.clip(o, 0, 255)
 
 
-def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lambda: None, vite=False):
+def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lambda: None, vite=False, fin=False):
     """Efface `trou` dans px, sur place, par fenêtres carrées adaptées à l'épaisseur du trou.
-    vite : une seule fenêtre par tache, quelle que soit sa taille (vidéo : un calcul par image au lieu de plusieurs)."""
+    vite : une seule fenêtre par tache, quelle que soit sa taille (vidéo : un calcul par image au lieu de plusieurs).
+    fin : l'IA travaille en 512 px au lieu de 256 (photos, et décor inventé une fois pour tout un plan)."""
     nom = "lama" if qualite == "soigne" else "migan"
-    T = TAILLES[nom]
+    T = FIN if fin and nom == "lama" else TAILLES[nom]
     h, w = trou.shape
     reste, prof = trou.astype(bool), distance(trou, True)
     n, _, s, _ = cv2.connectedComponentsWithStats(dilater(trou, 40 if vite else 12), connectivity=4)
@@ -214,7 +216,7 @@ def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lam
     for x, y, cw, ch, _ in s[1:n]:
         ep = prof[y:y + ch, x:x + cw].max()
         grand = max(cw, ch)
-        S = max(256 if T == 256 else 320, round(min(grand * 2, max(512, ep * 7))))
+        S = max(256 if T == 256 else 512 if nom == "lama" else 320, round(min(grand * 2, max(512, ep * 7))))
         if vite and grand * 1.6 > S:
             # un aplat réclame bien plus de décor autour de lui qu'un trait : trois fois sa taille (mesuré sur des étiquettes de générique)
             S = round(grand * min(3.0, max(1.25, 1.25 + 30 * (ep / grand - 0.02))))
@@ -244,7 +246,7 @@ def effacer_dans(px, trou, qualite="soigne", avance=lambda p: None, verifier=lam
         img = px[f].astype(np.float32)
         petit = redim(img, T, T)
         mp = (redim(m.astype(np.float32), T, T) > 0.01).astype(np.uint8)
-        grand = redim(peindre(petit, mp, nom), cw, ch).copy()
+        grand = redim(peindre(petit, mp, nom, T), cw, ch).copy()
         if max(cw, ch) > T * 1.25:
             flou = redim(petit, cw, ch)
             flou[m] = grand[m]

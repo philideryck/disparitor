@@ -29,6 +29,7 @@ python bureau/paquet/empaqueter.py mac     # ou windows ; l'atelier attendu est 
 | `lecture.py` | reconnaissance des lignes de texte et de ce qui y est écrit |
 | `guide.py`, `exemples.py` | guide pas à pas, aide illustrée, leçons, dépannage, vidéo d'exemple |
 | `incruste.py`, `rebouchage.py` | textes et étiquettes incrustés : recherche, reconnaissance, rebouchage |
+| `reconstruction.py` | module de reconstruction : le décor d'un plan repris derrière un texte, au fil de la caméra |
 | `veille.py` | empêche la mise en veille pendant un calcul |
 | `logo.py` | logos de chaîne et titres incrustés : repérage, retrait par transparence |
 | `photo.py` | photos : orientation, transparence, profil de couleurs |
@@ -65,6 +66,12 @@ Nouveautés de la version 5.0 (application de bureau) :
 - Formats MP4 H.264, MP4 H.265 et MOV ProRes 422, menus, préférences, diagnostic sans nom de fichier.
 
 Version 5.1 : la gomme retire ce qu'elle parcourt de la sélection, quel que soit l'objet (avant, elle n'agissait que sur l'objet en cours, donc sur rien quand plusieurs textes étaient trouvés).
+
+Version 6.0 : module de reconstruction (`bureau/disparitor/reconstruction.py`). Derrière un texte ou une étiquette, le décor n'est plus inventé à chaque image :
+- quand le plan continue juste avant ou juste après le texte, son vrai décor est pris sur ces images-là, puis replacé sous le texte à chaque image en suivant le mouvement de la caméra, lumière réglée sur le pourtour ;
+- quand le texte dure tout le plan, le décor est inventé une seule fois par l'IA, en 512 px, puis il suit la caméra : il ne fourmille plus ;
+- des garde-fous rendent la main au rebouchage image par image : mouvement impossible à suivre, objets qui passent sans cesse derrière le texte, titre animé, image de référence prise dans un éclair ou une animation ;
+- sur une photo, l'IA travaille en 512 px au lieu de 256 (mêmes poids, `lama.pack` contient les deux tailles) : sur 18 trous d'essai au décor connu, 0,7 dB de mieux en moyenne, pour un calcul deux fois plus long.
 
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler, `Ctrl+S` enregistrer, `Ctrl+Maj+S` enregistrer le projet sous un autre nom.
 

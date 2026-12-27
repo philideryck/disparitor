@@ -546,7 +546,7 @@ def test_incrustation_reconnue(clip_titre, clip):
     r = incruste.examiner(v, 36, m)                      # le titre, désigné au milieu de sa durée
     assert r and abs(r["a"] - TITRE[0]) <= 1 and abs(r["b"] - TITRE[1]) <= 1 and not r["permanent"], r and (r["a"], r["b"])
     assert r["encre"][ot > 0.5].mean() > 0.97 and r["encre"].sum() < 4 * (ot > 0.5).sum()
-    # rebouché image par image, sans rien emprunter aux autres : le texte disparaît, le reste de l'image ne change pas
+    # le plan continue avant et après le titre : son vrai décor est repris là, en suivant la caméra ; le reste de l'image ne change pas
     from disparitor import rebouchage
     t = rebouchage.Incrustation(v, r["encre"], r["a"], r["b"])
     for k in range(18, 41):
@@ -557,8 +557,8 @@ def test_incrustation_reconnue(clip_titre, clip):
             avant, _ = ecart_titre(src, k, ot)
             apres, _ = ecart_titre(px, k, ot)
             ailleurs = np.abs(px.astype(int) - src)[r["encre"] == 0].mean()
-            assert (apres < avant / 3 if k > 20 else apres < 6) and ailleurs < 0.5, (k, avant, apres, ailleurs)
-    assert t.r.appels >= 15                               # le décor défile : chaque image est recalculée
+            assert (apres < avant / 6 if k > 20 else apres < 6) and ailleurs < 0.5, (k, avant, apres, ailleurs)
+    assert t.r.appels == 0 and t.decor.vrai and t.decor.poses >= 15  # aucun décor inventé : celui du plan a suffi
     m[:] = 0
     m[152:204, 172:298] = 1
     r = incruste.examiner(v, 30, m)                      # l'étiquette : un aplat, pris en entier avec son texte

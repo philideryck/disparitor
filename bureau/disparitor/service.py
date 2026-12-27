@@ -99,7 +99,7 @@ class _Moteur:
         x0, y0, x1, y1 = max(0, int(x * s - p)), max(0, int(y * s - p)), min(W, int((x + w) * s + p) + 1), min(H, int((y + h) * s + p) + 1)
         d = image.redim(image.distance(m), W, H)[y0:y1, x0:x1] if m.shape != (H, W) else image.distance(m)[y0:y1, x0:x1]
         z = px[y0:y1, x0:x1].copy()
-        image.effacer_dans(z, (d <= marge + 0.5).astype(np.uint8), qualite, lambda p: self.progres("effacement", p), self.verifier)
+        image.effacer_dans(z, (d <= marge + 0.5).astype(np.uint8), qualite, lambda p: self.progres("effacement", p), self.verifier, fin=True)
         return x0, y0, z
 
     def _video(self, chemin):

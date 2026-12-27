@@ -72,7 +72,7 @@ def lettres():
   open(os.path.join(SORTIE,'lettres.json'),'w',encoding='utf-8').write(json.dumps([str(c) for c in d['PostProcess']['character_dict']],ensure_ascii=False))
 def texte_det(M,_): figer(M,{'x':[1,3,None,None]})
 def texte_lec(M,_): figer(M,{'x':[1,3,48,None]}); lettres()
-VARIANTES={'texte_det':(texte_det,[0]),'texte_lec':(texte_lec,[0]),'lama':(peintre,[256]),'migan':(peintre,[512]),'sam_enc':(sam_enc,[224,448,672,1024]),'sam_dec':(sam_dec,[0])}
+VARIANTES={'texte_det':(texte_det,[0]),'texte_lec':(texte_lec,[0]),'lama':(peintre,[256,512]),'migan':(peintre,[512]),'sam_enc':(sam_enc,[224,448,672,1024]),'sam_dec':(sam_dec,[0])}
 import sys
 for m,(adapter,tailles) in VARIANTES.items():
   if len(sys.argv)>1 and m not in sys.argv[1:]: continue

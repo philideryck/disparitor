@@ -102,6 +102,45 @@ class Incrustation:
         self.bord = max(5, v.w / 190)
         self.r = Reboucheur(zone_utile(tout, v.w, v.h), verifier=verifier)
         self.vu = None
+        self.v, self.tout, self.verifier = v, tout, verifier
+        self.parts = self.decor = None  # morceaux de plan (reconstruction.morceaux) et décor du morceau en cours
+
+    def _decor(self, i):
+        """Le décor du plan de l'image i, suivi au fil de la caméra (voir reconstruction.py), ou None s'il ne se laisse pas suivre."""
+        if self.vifs:  # un titre animé change de forme : aucune image ne dit sûrement ce qu'il cache
+            return None
+        from . import reconstruction as R
+        from .video import Lecteur
+        if self.parts is not None and self.decor is not None and self.decor.debut <= i <= self.decor.fin:
+            return self.decor if self.decor.ok else None
+        lecteur = Lecteur(self.v.chemin, self.v)  # un lecteur à soi : celui du rendu est peut-être en train de lire
+        try:
+            return self._preparer(R, lecteur, i)
+        finally:
+            lecteur.fermer()
+
+    def _preparer(self, R, lecteur, i):
+        if self.parts is None:
+            lu0, lu1 = max(0, self.a - 6), min(len(self.v) - 1, self.b + 6)
+            c = R.coupes(lecteur, lu0, lu1, self.verifier)
+            self.parts = []
+            for d, f in R.morceaux(self.a, self.b, c):
+                p0 = max([lu0] + [x for x in c if x <= d])
+                p1 = min([lu1] + [x - 1 for x in c if x > f])
+                self.parts.append((d, f, (p0, p1)))
+        if self.decor is None or not self.decor.debut <= i <= self.decor.fin:
+            self.decor = None  # libère le précédent
+            part = next((x for x in self.parts if x[0] <= i <= x[1]), None)
+            if part is None or part[1] - part[0] < 5:
+                return None
+            try:
+                self.decor = R.Decor(lecteur, self.tout, self.a, self.b, part[0], part[1], part[2], self.verifier)
+            except I.Annulation:
+                raise
+            except Exception:  # la reconstruction est un mieux : en cas de surprise, le rebouchage image par image prend le relais
+                self.parts = [x for x in self.parts if x is not part]
+                return None
+        return self.decor if self.decor.ok else None
 
     def retirer(self, i, px):
         """Rebouche sur place l'image i si l'incrustation y figure. Renvoie vrai si l'image a été modifiée."""
@@ -118,5 +157,9 @@ class Incrustation:
             t = traits_du_moment(vif, i, px)
             if t is not None and (t & (trou == 0)).any():
                 trou = trou | I.dilater(t.astype(np.uint8), max(self.bord, 0.12 * vif["ht"]))
-        self.r.traiter(px, trou, coupe)
+        d = self._decor(i)
+        if d is not None and d.poser(i, px, trou):
+            self.r.couper()
+        else:
+            self.r.traiter(px, trou, coupe)
         return True
