@@ -86,3 +86,16 @@ def test_sans_suivi_possible(tmp_path):
         assert t.retirer(k, px)
     assert t.r.appels >= 6 and (t.decor is None or not t.decor.ok)
     v.fermer()
+
+
+def test_lumiere_malgre_l_ombre():
+    """Un mur clair dont plus de la moitié du pourtour est assombrie (ombre portée, objet qui passe) garde sa vraie teinte."""
+    r = np.random.default_rng(1)
+    w = np.clip(np.where(np.arange(200)[None, :, None] < 140, 236, 90) + r.normal(0, 3, (120, 200, 3)), 0, 255).astype(np.float32)
+    cible = w.copy()
+    cible[:75] -= np.linspace(15, 70, 75)[:, None, None]  # une ombre dégradée sur 62 % de la surface
+    ou = np.ones(w.shape[:2], bool)
+    assert np.abs(R.Decor._eclairer(w.copy(), np.clip(cible, 0, 255), ou).astype(int) - w)[:, :140].mean() < 4
+    # un vrai changement de lumière, lui, est suivi
+    cible = 0.7 * w + 15
+    assert np.abs(R.Decor._eclairer(w.copy(), cible, ou) - cible).mean() < 2

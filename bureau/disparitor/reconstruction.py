@@ -25,7 +25,7 @@ COTE = 960         # le suivi se fait sur une zone ramenée à cette largeur au 
 LK = dict(winSize=(25, 25), maxLevel=4, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
 RESIDU = 26.0      # écart médian toléré (0 à 255) entre l'image de référence replacée et les autres, autour du texte
 TROUBLE = 0.45     # part du pourtour en désaccord, sur une image sur quatre au moins, au-delà de laquelle le plan est rendu image par image
-TROUBLE_INVENTE = 0.25  # la même, quand le décor du plan est inventé : il n'apporte alors que sa tenue d'une image à l'autre
+TROUBLE_INVENTE = 0.18  # la même, quand le décor du plan est inventé : il n'apporte alors que sa tenue d'une image à l'autre
 CALME = 0.08       # en deçà, rien ne bouge devant le décor : ce que la caméra découvre au fil du plan peut être repris
 DOUTE = 30.0       # écart local au-delà duquel le décor du plan ne vaut plus à cet endroit de l'image
 
@@ -111,6 +111,12 @@ def _encre_presente(x, y, M):
     lx, ly = lx - lx.mean(), ly - ly.mean()
     d = float(np.sqrt((lx * lx).sum() * (ly * ly).sum()))
     return d > 0 and float((lx * ly).sum()) / d > 0.3
+
+
+def _mode(e):
+    """L'écart le plus fréquent (sommet de l'histogramme lissé), et non le milieu : la moitié des pixels peut être masquée."""
+    h = np.bincount(np.clip(np.rint(e) + 255, 0, 510).astype(int), minlength=511).astype(np.float32)[None]
+    return float(cv2.GaussianBlur(h, (0, 0), 4, borderType=cv2.BORDER_CONSTANT).argmax() - 255)
 
 
 class Decor:
@@ -251,7 +257,9 @@ class Decor:
             if prendre.sum() < 30:
                 continue
             w = cv2.warpPerspective(images[i], Hi, (zw, zh), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-            w = self._eclairer(w.astype(np.float32), C.astype(np.float32), self.anneau & vu)
+            ou = self.anneau & vu  # images proches d'un plan calme : un simple décalage suffit, une courbe de tons y sèmerait des couleurs
+            if ou.sum() > 400:
+                w = np.clip(np.rint(w + np.median(C[ou].astype(np.float32) - w[ou], 0)), 0, 255).astype(np.uint8)
             # seulement là où cette image s'accorde avec le canevas tout autour : pas d'objet de passage, pas de décalage
             e, part = _ecart_local(w, C, connu & vu, self.k)
             prendre &= (e < DOUTE) & (part > 0.04)
@@ -261,19 +269,35 @@ class Decor:
 
     @staticmethod
     def _eclairer(w, cible, ou):
-        """Règle la lumière de w (flottant) sur celle de `cible`, d'après les pixels `ou` où les deux s'accordent déjà à peu près."""
-        bon = ou & (np.abs(w - cible).mean(2) < 40)
-        if bon.sum() > 400:
-            for c in range(3):
-                x, y = w[..., c][bon], cible[..., c][bon]
-                vx = float(x.var())
-                g = float(np.clip(((x - x.mean()) * (y - y.mean())).mean() / vx, 0.5, 2.0)) if vx > 20 else 1.0
-                w[..., c] = g * (w[..., c] - x.mean()) + y.mean()
-        return np.clip(w, 0, 255).astype(np.uint8)
+        """Règle la lumière de w (flottant) sur celle de `cible`, par une courbe de tons pour chaque couleur, d'après les pixels `ou`.
+        Une courbe, et non un simple gain : au début d'un éclair ou d'un fondu, les tons moyens montent alors que les blancs, déjà
+        au plus haut, ne bougent pas. Pour chaque tranche de tons, l'écart le plus fréquent est retenu : une médiane se laisse
+        entraîner par l'ombre portée de l'étiquette et par ce qui passe devant le décor, et grise les murs blancs."""
+        x, y = w[ou], cible[ou]
+        if len(x) < 400:
+            return np.clip(w, 0, 255).astype(np.uint8)
+        pas = max(1, len(x) // 60000)
+        x, y = x[::pas], y[::pas]
+        w8, tons = np.clip(np.rint(w), 0, 255).astype(np.uint8), np.arange(256, dtype=np.float32)
+        table = np.empty((1, 256, 3), np.float32)
+        for c in range(3):
+            tranche = np.clip(x[:, c] / 16, 0, 15).astype(int)
+            pos, ecart = [], []
+            for t in range(16):
+                b = tranche == t
+                if b.sum() >= max(30, 0.004 * len(x)):
+                    pos.append(float(x[b, c].mean()))
+                    ecart.append(_mode(y[b, c] - x[b, c]))
+            if not pos:
+                table[0, :, c] = tons
+                continue
+            courbe = cv2.GaussianBlur(np.interp(tons, pos, ecart).astype(np.float32)[None], (0, 0), 6, borderType=cv2.BORDER_REPLICATE)[0]
+            table[0, :, c] = np.maximum.accumulate(tons + courbe)  # une courbe de tons ne redescend jamais
+        return np.clip(np.rint(cv2.LUT(w8, table)), 0, 255).astype(np.uint8)
 
     def poser(self, i, px, trou=None):
-        """Pose le décor sous le texte de l'image i, sur place, et renvoie vrai ; faux si aucune référence ne montre ce décor. Là où ce qui entoure le texte ne s'accorde pas avec le décor
-        (quelqu'un passe, un objet bouge), le décor du plan ne vaut plus : l'IA rebouche cet endroit d'après l'image elle-même."""
+        """Pose le décor sous le texte de l'image i, sur place, et renvoie vrai ; faux si aucune référence ne montre ce décor.
+        Là où ce qui entoure le texte ne s'accorde pas avec le décor (quelqu'un passe, un objet bouge), le décor du plan ne vaut plus : l'IA rebouche cet endroit d'après l'image elle-même."""
         zone = px[self.z]
         zh, zw = self.M.shape
         M = self.M if trou is None else trou[self.z] > 0
@@ -290,7 +314,7 @@ class Decor:
         else:
             return False
         w = cv2.warpPerspective(C, Hc, (zw, zh), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-        w = self._eclairer(w.astype(np.float32), zone.astype(np.float32), self.anneau)
+        w = self._eclairer(w.astype(np.float32), zone.astype(np.float32), ~self.cache)
         cache = self.cache if trou is None else cv2.dilate(M.astype(np.uint8), np.ones((13, 13), np.uint8)) > 0
         e, part = _ecart_local(w, zone, ~cache, self.k)
         # un aplat (étiquette pleine) garde toujours le décor du plan : l'IA ne sait le reboucher qu'en le brouillant.

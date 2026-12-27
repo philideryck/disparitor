@@ -73,6 +73,8 @@ Version 6.0 : module de reconstruction (`bureau/disparitor/reconstruction.py`). 
 - des garde-fous rendent la main au rebouchage image par image : mouvement impossible à suivre, objets qui passent sans cesse derrière le texte, titre animé, image de référence prise dans un éclair ou une animation ;
 - sur une photo, l'IA travaille en 512 px au lieu de 256 (mêmes poids, `lama.pack` contient les deux tailles) : sur 18 trous d'essai au décor connu, 0,7 dB de mieux en moyenne, pour un calcul deux fois plus long.
 
+Version 6.1 : le décor remis derrière un texte garde sa vraie teinte. La lumière est réglée par une courbe de tons, d'après l'écart le plus fréquent entre les deux images ; l'ombre portée de l'étiquette ou un objet qui passe ne grise plus un mur clair. Le module rend aussi la main plus tôt quand le décor est inventé et que beaucoup de choses bougent autour.
+
 Raccourcis : `S` clic, `B` pinceau, `E` gomme, `R` cadre, `L` lasso, `H` déplacer, `[` `]` taille, `I` `O` début et fin du passage, `Maj+I` `Maj+O` aller au début ou à la fin du passage, flèches image par image, espace lecture, `Entrée` effacer, `Ctrl+Z` annuler, `Ctrl+S` enregistrer, `Ctrl+Maj+S` enregistrer le projet sous un autre nom.
 
 ## Fabriquer le fichier
